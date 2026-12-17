@@ -1,0 +1,16 @@
+Aimmy for macOS is an independent noncommercial port.
+Aimmy by BabyHamsta, MarsQQ and Taylor
+https://github.com/Babyhamsta/Aimmy/tree/e79b0d0846e6a8f0346871a4e629574997ca7f86
+The upstream PolyForm Noncommercial License 1.0.0 is included in LICENSE.
+
+AIOv10.onnx is the unmodified model from the pinned upstream repository.
+https://github.com/Babyhamsta/Aimmy/blob/e79b0d0846e6a8f0346871a4e629574997ca7f86/models/AIOv10.onnx
+Git blob 989a0c422bc8c2c3a769dca918b64ed2fad9849b
+Its export metadata credits Ultralytics 8.1.29 and declares AGPL-3.0.
+https://github.com/ultralytics/ultralytics/tree/v8.1.29
+https://ultralytics.com/license
+See MODEL-AGPL-3.0.txt. Catalog downloads remain subject to their respective terms.
+
+ONNX Runtime 1.32.0, copyright Microsoft Corporation
+https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0
+The packaged app includes ONNX-LICENSE.txt and ThirdPartyNotices.txt from the official arm64 release.

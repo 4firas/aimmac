@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Aimmy</string>
+    <key>CFBundleDisplayName</key><string>Aimmy</string>
+    <key>CFBundleIdentifier</key><string>com.4firas.AimmyMac</string>
+    <key>CFBundleExecutable</key><string>Aimmy</string>
+    <key>CFBundleIconFile</key><string>Aimmy.icns</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSHumanReadableCopyright</key><string>Independent macOS port of Aimmy by BabyHamsta, MarsQQ and Taylor. Noncommercial use.</string>
+    <key>NSScreenCaptureUsageDescription</key><string>Aimmy analyses a square on your chosen display during a live session.</string>
+    <key>NSInputMonitoringUsageDescription</key><string>Aimmy checks your configured aim, stop and model keys while running.</string>
+    <key>NSAccessibilityUsageDescription</key><string>Aimmy uses Accessibility to move the pointer or click when you enable those features.</string>
+</dict>
+</plist>
