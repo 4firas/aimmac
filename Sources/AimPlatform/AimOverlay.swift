@@ -19,22 +19,57 @@ public final class AimOverlay {
 
     private var panel: NSPanel?
     private let view = OverlayView()
+    private var idleFollow: Task<Void, Never>?
+
+    deinit { idleFollow?.cancel() }
+
+    /// A held-only session has no new frames between presses. Discard the detection
+    /// immediately and draw just the requested ring without retaining a screen image.
+    public func updateIdle(display: CaptureDisplay, size: Int, followCursor: Bool, fov: Double?,
+                           style: OverlayStyle) {
+        idleFollow?.cancel()
+        idleFollow = nil
+        guard let fov else { hide(); return }
+        let focus = followCursor ? CGEvent(source: nil)?.location : nil
+        let scene = OverlayScene(display: display, size: size, focus: focus, fov: fov, style: style)
+        show(scene, on: display)
+        guard followCursor, view.scene != nil else { return }
+        idleFollow = Task { @MainActor [weak self] in
+            var last = focus
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
+                guard !Task.isCancelled, let self else { return }
+                let pointer = CGEvent(source: nil)?.location
+                guard pointer != last else { continue }
+                last = pointer
+                self.view.scene = OverlayScene(display: display, size: size, focus: pointer, fov: fov, style: style)
+            }
+        }
+    }
 
     /// Input rectangles are in model pixels. Do not retain pixel buffers in AppKit.
     public func update(frame: CaptureFrame, fov: Double?, box: CGRect?,
                        confidence: Double?, style: OverlayStyle) {
-        guard fov != nil || box != nil,
+        idleFollow?.cancel()
+        idleFollow = nil
+        show(OverlayScene(frame: frame, fov: fov, box: box, confidence: confidence, style: style), on: frame.display)
+    }
+
+    private func show(_ scene: OverlayScene, on display: CaptureDisplay) {
+        guard scene.ring != nil || scene.box != nil,
               let screen = NSScreen.screens.first(where: {
-                  $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 == frame.display.id
+                  $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 == display.id
               }) else { hide(); return }
 
         let panel = self.panel ?? makePanel(frame: screen.frame)
         if panel.frame != screen.frame { panel.setFrame(screen.frame, display: false) }
-        view.scene = OverlayScene(frame: frame, fov: fov, box: box, confidence: confidence, style: style)
+        view.scene = scene
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
 
     public func hide() {
+        idleFollow?.cancel()
+        idleFollow = nil
         panel?.orderOut(nil)
         view.scene = nil
     }
@@ -84,9 +119,20 @@ struct OverlayScene: Equatable {
     let style: OverlayStyle
 
     init(frame: CaptureFrame, fov: Double?, box: CGRect?, confidence: Double?, style: OverlayStyle) {
-        self.bounds = CGRect(origin: .zero, size: frame.display.bounds.size)
         let region = frame.region.offsetBy(dx: -frame.display.bounds.minX, dy: -frame.display.bounds.minY)
-        let scale = frame.display.scale
+        self.init(display: frame.display, region: region, fov: fov, box: box, confidence: confidence, style: style)
+    }
+
+    init(display: CaptureDisplay, size: Int, focus: CGPoint?, fov: Double, style: OverlayStyle) {
+        let region = FrameCrop.square(display: display, size: size, focus: focus)
+            .applying(CGAffineTransform(scaleX: 1 / display.scale, y: 1 / display.scale))
+        self.init(display: display, region: region, fov: fov, box: nil, confidence: nil, style: style)
+    }
+
+    private init(display: CaptureDisplay, region: CGRect, fov: Double?, box: CGRect?,
+                 confidence: Double?, style: OverlayStyle) {
+        self.bounds = CGRect(origin: .zero, size: display.bounds.size)
+        let scale = display.scale
         self.ring = fov.flatMap { diameter -> CGRect? in
             guard diameter > 0, diameter.isFinite else { return nil }
             let width = diameter / scale

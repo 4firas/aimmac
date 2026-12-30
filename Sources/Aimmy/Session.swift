@@ -39,6 +39,7 @@ struct Preferences: Codable, Equatable {
     var topmost = false
     var preview = true
     var glow = true
+    var beforeAir: SavedTuning?
 }
 
 enum Access: String, CaseIterable {
@@ -79,7 +80,10 @@ final class Session {
             if let data = try? JSONEncoder().encode(prefs) { defaults?.set(data, forKey: "preferences1") }
             if oldValue.topmost != prefs.topmost { applyWindowLevel() }
             if oldValue.aim.autoTrigger && !prefs.aim.autoTrigger { monitor.release() }
+            if oldValue.model != prefs.model || oldValue.config != prefs.config ||
+                oldValue.aim.suggestedModel != prefs.aim.suggestedModel { approvedPair = nil }
             processor?.update(prefs.aim, preview: prefs.preview)
+            if live { refreshGate() }
             if !prefs.preview && live { preview = nil }
             if !live && stillURL != nil && (oldValue.aim.minimumConfidence != prefs.aim.minimumConfidence ||
                 oldValue.aim.nmsThreshold != prefs.aim.nmsThreshold || oldValue.aim.targetClass != prefs.aim.targetClass) {
@@ -95,6 +99,12 @@ final class Session {
     var displays = [CaptureDisplay]()
     var allowed = Set<Access>()
     var message: String?
+    var pendingConfig: ConfigChoice?
+    var reviewPair = false
+    var approvedPair: [String]?
+    var waiting = false
+    var loadingName: String?
+    let recommendsAir: Bool
     var notice = ""
     var detector: Detector?
     var live = false
@@ -142,12 +152,16 @@ final class Session {
     @ObservationIgnored private var totalMS = 0.0
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
 
-    init(library: Library = Library(), defaults: UserDefaults? = .standard) {
+    init(library: Library = Library(), defaults: UserDefaults? = .standard,
+         recommendsAir: Bool = Preferences.baseM1) {
+        self.recommendsAir = recommendsAir
         self.library = library
         self.defaults = defaults
-        var saved = defaults?.data(forKey: "preferences1").flatMap {
+        let existing = defaults?.data(forKey: "preferences1").flatMap {
             try? JSONDecoder().decode(Preferences.self, from: $0)
-        } ?? Preferences()
+        }
+        var saved = existing ?? Preferences()
+        if existing == nil && recommendsAir { saved.enableAir() }
         // Recording and system input are explicit opt-ins on each launch.
         saved.aim.collectData = false
         saved.aim.aimAssist = false
@@ -165,7 +179,8 @@ final class Session {
     func launch() {
         guard detector == nil && !loading else { return }
         applyWindowLevel()
-        select(modelURL ?? library.bundled)
+        if let url = modelURL { select(url) }
+        else { message = "The last model, \(prefs.model), is missing. Select a model in Models to continue."; page = .models }
     }
     func applyWindowLevel() {
         NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) })?.level = prefs.topmost ? .floating : .normal
@@ -193,10 +208,17 @@ final class Session {
     func reloadFiles() {
         models = library.list(models: true)
         configs = library.list(models: false)
+        if detector != nil && modelURL == nil && !loading {
+            stop()
+            clearImage()
+            detector = nil
+            page = .models
+            message = "The active model file is missing. Choose another model."
+        }
         if !configs.contains(where: { $0.lastPathComponent == prefs.config }) { prefs.config = "" }
     }
 
-    func select(_ url: URL, backend: Backend? = nil, size: Int? = nil) {
+    func select(_ url: URL, backend: Backend? = nil, size: Int? = nil, config: ConfigChoice? = nil) {
         let originalDisplay = prefs.displayID
         let restart = live || resume
         endCapture(keepKeys: restart)
@@ -204,8 +226,9 @@ final class Session {
         let token = UUID()
         loadID = token
         loading = true
+        loadingName = url.lastPathComponent
         let mode = backend ?? prefs.backend
-        let dimension = size ?? prefs.aim.imageSize
+        let dimension = size ?? config?.aim.imageSize ?? prefs.aim.imageSize
         let lastImage = stillURL
         analysisTask?.cancel()
         working = false
@@ -218,8 +241,8 @@ final class Session {
                 detector = model
                 results = []
                 benchmarkStatus = ""
-                var next = prefs
-                if next.aim.fovSize == Double(next.aim.imageSize) { next.aim.fovSize = Double(model.info.width) }
+                var next = config?.applying(to: prefs, size: model.info.width, labels: labels) ?? prefs
+                if config == nil && next.aim.fovSize == Double(next.aim.imageSize) { next.aim.fovSize = Double(model.info.width) }
                 next.model = url.lastPathComponent
                 next.backend = mode
                 next.aim.imageSize = model.info.width
@@ -227,34 +250,40 @@ final class Session {
                 next.aim.fovSize = min(next.aim.fovSize, Double(model.info.width))
                 next.aim.dynamicFOVSize = min(next.aim.dynamicFOVSize, Double(model.info.width))
                 prefs = next
+                if config?.useCurrentModel == true { approveActivePair() }
                 loading = false
+                loadingName = nil
                 let shouldResume = resume
                 resume = false
                 live = false
+                if let config { notify("Applied \(config.name) with \(prefs.model).") }
+                else if page == .models { notify("Loaded \(prefs.model)") }
                 if shouldResume { monitor.stop(); hotkeys = false; start(expectedDisplay: originalDisplay) }
                 else if let lastImage { runStill(lastImage) }
             } catch {
                 guard loadID == token else { return }
                 loading = false
+                loadingName = nil
                 stop()
-                if detector == nil && (mode == .coreML || url != library.bundled) {
-                    let fallback = mode == .coreML ? url : library.bundled
-                    notify("Retrying with \(fallback.lastPathComponent) on CPU.")
-                    select(fallback, backend: .cpu)
+                if mode == .coreML && detector == nil {
+                    notify("Core ML failed. Trying the same model on CPU.")
+                    select(url, backend: .cpu, size: size, config: config)
                     return
                 }
-                message = "Could not load \(url.lastPathComponent). \(error.localizedDescription)"
+                let active = detector != nil ? " \(prefs.model) is still loaded." : " Choose a model in Models."
+                message = "Could not load \(url.lastPathComponent).\(active) \(error.localizedDescription)"
             }
         }
     }
     func nextModel() {
-        guard prefs.aim.enableModelSwitch, models.count > 1, !busy,
+        guard prefs.aim.enableModelSwitch, models.count > 1, !busy, fetching == nil,
               let index = models.firstIndex(where: { $0.lastPathComponent == prefs.model }) else { return }
         select(models[(index + 1) % models.count])
     }
 
     func start(expectedDisplay: UInt32? = nil) {
-        guard !live, !busy, let detector else { return }
+        guard !live, !busy, fetching == nil, let detector else { return }
+        if modelMismatch { reviewPair = true; return }
         let selectedDisplay = expectedDisplay ?? prefs.displayID
         refreshAccess()
         guard prefs.displayID != 0, prefs.displayID == selectedDisplay else {
@@ -299,6 +328,7 @@ final class Session {
             do {
                 try monitor.start(bindings: keys, onStop: { [weak self] in self?.stop() },
                                   onSwitch: { [weak self] in self?.nextModel() })
+                monitor.onHoldChange = { [weak self] in self?.refreshGate() }
                 hotkeys = true
             } catch { stop(); message = error.localizedDescription; return }
         }
@@ -313,11 +343,13 @@ final class Session {
         timerStart = ProcessInfo.processInfo.systemUptime
         let s = prefs.aim
         let displayID = prefs.displayID
+        let frameLimit = prefs.liveFPS
+        refreshGate()
         Task { [self] in
             guard liveID == id else { return }
             do {
-                try await capture.start(displayID: displayID, size: s.imageSize, fps: Int(s.fpsLimit.rounded()),
-                                        followCursor: s.detectionArea == .mouse, onFrame: { [weak self] frame in
+                try await capture.start(displayID: displayID, size: s.imageSize, fps: frameLimit,
+                                        followCursor: s.detectionArea == .mouse, gate: worker.gate, onFrame: { [weak self] frame in
                     worker.submit(frame) { [weak self] result in
                         guard let self, self.liveID == id else { return }
                         switch result {
@@ -347,6 +379,8 @@ final class Session {
         liveID = UUID()
         if keepKeys { monitor.release() }
         else { monitor.stop(); hotkeys = false }
+        monitor.onHoldChange = nil
+        waiting = false
         processor?.cancel()
         processor = nil
         if let capture { Task { await capture.stop() } }
@@ -360,8 +394,47 @@ final class Session {
         dynamic = false
     }
 
+    private func overlayStyle() -> OverlayStyle {
+        let s = prefs.aim
+        var style = OverlayStyle()
+        style.square = s.fovStyle == .rectangle
+        style.fovColor = s.fovColor
+        style.boxColor = s.detectedColor
+        style.tracer = s.showTracers ? s.tracerPosition.rawValue : nil
+        style.radius = s.cornerRadius
+        style.thickness = s.borderThickness
+        style.opacity = s.opacity
+        style.fontSize = s.fontSize
+        return style
+    }
+
+    private func refreshGate() {
+        guard live, let processor else { return }
+        let s = prefs.aim
+        let idle = prefs.waitsForHold && !monitor.aimHeld && !monitor.secondaryHeld
+        if processor.gate.setIdle(idle) {
+            waiting = idle
+            engine.reset()
+            monitor.release()
+            samples = 0
+            totalMS = 0
+            timerStart = ProcessInfo.processInfo.systemUptime
+            ms = 0
+            fps = 0
+            locked = false
+            boxes = []
+            preview = nil
+            overlay.hide()
+        }
+        if idle, let display = displays.first(where: { $0.id == prefs.displayID }) {
+            dynamic = monitor.dynamicHeld
+            overlay.updateIdle(display: display, size: s.imageSize, followCursor: s.detectionArea == .mouse,
+                               fov: s.showFOV ? s.effectiveFOV(dynamicHeld: dynamic) : nil, style: overlayStyle())
+        }
+    }
+
     private func present(_ observation: ObservationFrame) {
-        guard live else { return }
+        guard live, !waiting else { return }
         let s = prefs.aim
         let source = observation.source
         if monitor.aimReleaseVersion != releaseVersion {
@@ -369,6 +442,15 @@ final class Session {
             engine.reset()
         }
         let held = monitor.aimHeld || monitor.secondaryHeld
+        if (held || s.constantTracking) && needsOutput &&
+            !monitor.permits(frameTime: source.time, constant: s.constantTracking) {
+            monitor.release()
+            engine.reset()
+            overlay.hide()
+            boxes = []
+            locked = false
+            return
+        }
         let result = engine.process(observation.detections, settings: s, time: source.time, held: held,
                                     dynamicHeld: monitor.dynamicHeld, cursor: source.cursor,
                                     origin: source.origin, visible: source.visible)
@@ -386,15 +468,7 @@ final class Session {
         }
         let target = s.showDetectedPlayer ? result.target : nil
         if s.showFOV || target != nil {
-            var style = OverlayStyle()
-            style.square = s.fovStyle == .rectangle
-            style.fovColor = s.fovColor
-            style.boxColor = s.detectedColor
-            style.tracer = s.showTracers ? s.tracerPosition.rawValue : nil
-            style.radius = s.cornerRadius
-            style.thickness = s.borderThickness
-            style.opacity = s.opacity
-            style.fontSize = s.fontSize
+            var style = overlayStyle()
             style.className = target?.className ?? ""
             overlay.update(frame: source, fov: s.showFOV ? result.fov : nil, box: target?.rect,
                            confidence: s.showConfidence ? target?.confidence : nil, style: style)
@@ -491,9 +565,10 @@ extension Session {
         }
     }
     func use(_ benchmark: Benchmark) {
-        prefs.aim.fpsLimit = Double(benchmark.cap)
+        let cap = prefs.suggestedCap(benchmark)
+        prefs.aim.fpsLimit = Double(cap)
         if let url = modelURL, benchmark.size != prefs.aim.imageSize { select(url, size: benchmark.size) }
-        notify("Set the cap to \(benchmark.cap) fps at \(benchmark.size) px.")
+        notify("Set the cap to \(cap) fps at \(benchmark.size) px.")
     }
 
     func open(_ type: Page) {
@@ -526,6 +601,7 @@ extension Session {
                     let file = try await Task.detached {
                         try library.install(Data(contentsOf: url, options: .mappedIfSafe), name: url.lastPathComponent)
                     }.value
+                    fetching = nil
                     reloadFiles()
                     if !busy { activate(file) }
                 } catch { message = error.localizedDescription }
@@ -539,21 +615,30 @@ extension Session {
     func activate(_ file: URL) {
         if file.pathExtension.lowercased() == "onnx" { select(file); return }
         do {
-            var next = prefs
-            try next.aim.applyConfig(Data(contentsOf: file))
-            next.config = file.lastPathComponent
-            if !labels.contains(next.aim.targetClass) { next.aim.targetClass = "Best Confidence" }
-            let newSize = info?.dynamic == true ? next.aim.imageSize : prefs.aim.imageSize
-            next.aim.imageSize = prefs.aim.imageSize
-            next.aim.fovSize = min(next.aim.fovSize, Double(newSize))
-            next.aim.dynamicFOVSize = min(next.aim.dynamicFOVSize, Double(newSize))
-            let restart = live && (next.aim.detectionArea != prefs.aim.detectionArea || next.aim.fpsLimit != prefs.aim.fpsLimit)
-            prefs = next
-            if let modelURL, newSize != prefs.aim.imageSize { select(modelURL, size: newSize) }
-            else if restart { stop(); start(expectedDisplay: next.displayID) }
-            else { engine.reset() }
-            notify("Applied \(file.lastPathComponent)")
+            let choice = try ConfigChoice(file, preferences: prefs)
+            pendingConfig = choice
+            if modelMismatch {
+                if live { stop() }
+                reviewPair = true
+                return
+            }
+            pendingConfig = nil
+            apply(choice)
         } catch { message = error.localizedDescription }
+    }
+
+    func apply(_ choice: ConfigChoice) {
+        if let modelURL, info?.dynamic == true, choice.aim.imageSize != prefs.aim.imageSize {
+            select(modelURL, config: choice)
+            return
+        }
+        let next = choice.applying(to: prefs, size: prefs.aim.imageSize, labels: labels)
+        let restart = live && (next.aim.detectionArea != prefs.aim.detectionArea || next.liveFPS != prefs.liveFPS)
+        prefs = next
+        if choice.useCurrentModel { approveActivePair() }
+        if restart { stop(); start(expectedDisplay: next.displayID) }
+        else { engine.reset() }
+        notify("Applied \(choice.name)")
     }
 
     func saveConfig() {
@@ -572,7 +657,7 @@ extension Session {
         } catch { message = error.localizedDescription }
     }
     func syncCatalog() {
-        guard fetching == nil else { return }
+        guard !live, !busy, fetching == nil else { return }
         fetching = "catalog"
         Task {
             defer { fetching = nil }
@@ -583,15 +668,15 @@ extension Session {
             } catch { message = error.localizedDescription }
         }
     }
-    func download(_ entry: Catalog.Entry) {
-        guard fetching == nil, let catalog else { return }
+    func download(_ entry: Catalog.Entry, config: ConfigChoice? = nil) {
+        guard !busy, !live, fetching == nil, let catalog else { return }
         fetching = entry.path
         Task {
             defer { fetching = nil }
             do {
                 let url = try await catalog.download(entry, to: library)
-                reloadFiles()
-                notify("Installed \(url.lastPathComponent)")
+                fetching = nil
+                useDownload(url, config: config)
             } catch { message = error.localizedDescription }
         }
     }
@@ -606,7 +691,9 @@ extension Session {
         guard !live, !busy else { return }
         clearImage()
         detector = nil
-        prefs = Preferences()
+        var next = Preferences()
+        if recommendsAir { next.enableAir() }
+        prefs = next
         refreshAccess()
         select(library.bundled)
     }

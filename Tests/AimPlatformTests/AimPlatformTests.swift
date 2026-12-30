@@ -103,6 +103,58 @@ final class CaptureTests: XCTestCase {
         XCTAssertEqual(times, [1, 10])
     }
 
+    func testGateSkipsIdleAndPreHoldCropsEvenAcrossQuickRepress() throws {
+        let gate = FrameGate()
+        XCTAssertNil(gate.ticket(for: .infinity))
+        XCTAssertNil(gate.ticket(for: .nan))
+        let prior = try XCTUnwrap(gate.ticket(for: 1))
+        XCTAssertFalse(gate.setIdle(false))
+        XCTAssertEqual(gate.ticket(for: 1), prior)
+        let crop = try FrameCrop(display: tiny, size: 2, follow: true)
+        let invalid = try makeBuffer(1, 1)
+        let fresh = try makeBuffer(5, 3)
+        let accepted = expectation(description: "Only fresh sample reached processing")
+        let sink = ScreenSink(crop: crop, gate: gate, onFrame: { frame in
+            XCTAssertGreaterThan(frame.time, 1)
+            accepted.fulfill()
+        }, onError: { error in
+            XCTFail("An invalid sample reached the crop: \(error)")
+        })
+        XCTAssertTrue(gate.setIdle(true))
+        XCTAssertNil(gate.ticket(for: .greatestFiniteMagnitude))
+        for _ in 0..<100 {
+            sink.enqueue(invalid, cursor: .zero, time: ProcessInfo.processInfo.systemUptime)
+        }
+        XCTAssertTrue(gate.setIdle(false))
+        XCTAssertFalse(gate.isIdle)
+        XCTAssertNil(gate.ticket(for: 1))
+        let now = ProcessInfo.processInfo.systemUptime
+        XCTAssertNotEqual(gate.ticket(for: now), prior)
+        sink.enqueue(invalid, cursor: .zero, time: 1)
+        sink.enqueue(fresh, cursor: .zero, time: now)
+        wait(for: [accepted], timeout: 2)
+        sink.cancel()
+    }
+
+    func testIdleRingMatchesActiveRetinaCropAndHasNoStaleTarget() throws {
+        let crop = try FrameCrop(display: retina, size: 640, follow: true)
+        let source = try makeBuffer(2000, 1600)
+        var style = OverlayStyle()
+        style.tracer = "Bottom"
+        for point in [CGPoint(x: -500, y: 100), CGPoint(x: -998, y: -280), CGPoint(x: 40, y: 30)] {
+            let frame = try crop.makeFrame(source: source, cursor: point, time: 1)
+            let active = OverlayScene(frame: frame, fov: 220, box: CGRect(x: 80, y: 50, width: 50, height: 120),
+                                      confidence: 0.9, style: style)
+            let idle = OverlayScene(display: retina, size: 640, focus: point, fov: 220, style: style)
+            XCTAssertEqual(idle.ring, active.ring)
+            XCTAssertNil(idle.box)
+            XCTAssertNil(idle.trace)
+            XCTAssertNil(idle.confidence)
+        }
+        let centered = OverlayScene(display: retina, size: 640, focus: nil, fov: 220, style: style)
+        XCTAssertEqual(centered.ring, CGRect(x: 445, y: 345, width: 110, height: 110))
+    }
+
     func testOverlayGeometryAndTracerPositions() throws {
         let frame = try FrameCrop(display: retina, size: 640, follow: false)
             .makeFrame(source: makeBuffer(640, 640), cursor: .zero, time: 1)
@@ -142,6 +194,16 @@ final class CaptureTests: XCTestCase {
 }
 
 final class InputStateTests: XCTestCase {
+    func testButtonCannotRewindSameFrameMotionOrOverridePhysicalInput() {
+        let origin = CGPoint(x: 12, y: 16)
+        let destination = CGPoint(x: 34, y: 56)
+        let moved = PostedMove(from: origin, to: destination, time: 10)
+        XCTAssertEqual(moved.buttonPoint(sampled: origin, time: 10), destination)
+        XCTAssertEqual(moved.buttonPoint(sampled: destination, time: 10), destination)
+        XCTAssertEqual(moved.buttonPoint(sampled: .zero, time: 10), .zero)
+        XCTAssertEqual(moved.buttonPoint(sampled: origin, time: 10.02), origin)
+    }
+
     func testOnlyConfiguredKeysAndModelSwitchEdges() throws {
         var bindings = InputBindings()
         bindings.modelSwitch = "F8"

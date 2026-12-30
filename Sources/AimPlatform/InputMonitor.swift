@@ -13,7 +13,9 @@ public final class InputMonitor {
     private var onStop: (() -> Void)?
     private var onSwitch: (() -> Void)?
     private var releaseTask: Task<Void, Never>?
+    private var holdChecks: [String: Task<Void, Never>] = [:]
     private var mouseUp: CGEvent?
+    private var postedMove: PostedMove?
     private lazy var pointerSource: CGEventSource? = {
         let source = CGEventSource(stateID: .combinedSessionState)
         // Always let physical input through, including a release or the stop key.
@@ -25,6 +27,9 @@ public final class InputMonitor {
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
     public private(set) var aimReleaseVersion: UInt = 0
+    /// Called on the main actor after aim or dynamic hold transitions, including
+    /// the last release. Register after start(), which clears old callbacks.
+    public var onHoldChange: (() -> Void)?
     public var aimHeld: Bool { isHeld(state.bindings.aim) }
     public var secondaryHeld: Bool { isHeld(state.bindings.secondary) }
     public var dynamicHeld: Bool { isHeld(state.bindings.dynamic) }
@@ -73,6 +78,8 @@ public final class InputMonitor {
     }
 
     public func stop() {
+        for task in holdChecks.values { task.cancel() }
+        holdChecks.removeAll()
         if let activationObserver { NotificationCenter.default.removeObserver(activationObserver) }
         activationObserver = nil
         if let tap { CFMachPortInvalidate(tap) }
@@ -80,13 +87,16 @@ public final class InputMonitor {
         tap = nil
         source = nil
         startedAt = .infinity
+        postedMove = nil
         release()
         state = BindingState(bindings: state.bindings)
         onStop = nil
         onSwitch = nil
+        onHoldChange = nil
     }
 
     deinit {
+        for task in holdChecks.values { task.cancel() }
         if let activationObserver { NotificationCenter.default.removeObserver(activationObserver) }
         if let tap { CFMachPortInvalidate(tap) }
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
@@ -132,6 +142,19 @@ public final class InputMonitor {
             pressed = type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown
         default: return
         }
+        let hold = key == state.bindings.aim || key == state.bindings.secondary || key == state.bindings.dynamic
+        let changed = state.held.contains(key) != pressed && hold
+        if hold {
+            holdChecks.removeValue(forKey: key)?.cancel()
+            if type == .flagsChanged || (pressed && !InputBindings.physicallyPressed(key)) {
+                reconcileHold(key)
+            }
+        }
+        apply(key, pressed: pressed)
+        if changed { onHoldChange?() }
+    }
+
+    private func apply(_ key: String, pressed: Bool) {
         switch state.handle(key, pressed: pressed, now: now) {
         case .stop: emergencyStop()
         case .switchModel: onSwitch?()
@@ -142,10 +165,28 @@ public final class InputMonitor {
         }
     }
 
+    /// The passive event tap can run just before the HID state table updates.
+    /// Reconcile that edge once, without polling while the gate is idle. A
+    /// subsequent up/down for the same binding cancels the pending check.
+    private func reconcileHold(_ key: String) {
+        holdChecks[key] = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(8)) } catch { return }
+            guard !Task.isCancelled, let self, self.tap != nil else { return }
+            self.holdChecks[key] = nil
+            let down = InputBindings.physicallyPressed(key)
+            if self.state.held.contains(key) != down { self.apply(key, pressed: down) }
+            self.onHoldChange?()
+        }
+    }
+
+    /// Apply before target selection as well as at the final output boundary.
+    public func permits(frameTime: Double, constant: Bool) -> Bool {
+        tap != nil && frameTime >= startedAt && (constant || aimHeld || secondaryHeld) &&
+            state.permits(frameTime: frameTime, now: now, constant: constant)
+    }
+
     private func usablePointer(_ frame: CaptureFrame, constant: Bool) -> CGPoint? {
-        guard tap != nil, frame.time >= startedAt,
-              constant || aimHeld || secondaryHeld,
-              state.permits(frameTime: frame.time, now: now, constant: constant),
+        guard permits(frameTime: frame.time, constant: constant),
               !NSApp.isActive, PlatformPermissions.accessibility,
               let point = CGEvent(source: nil)?.location, frame.display.bounds.contains(point)
         else { return nil }
@@ -154,6 +195,7 @@ public final class InputMonitor {
 
     /// Movement is supplied in model pixels and converted to the selected display’s points.
     public func move(dx: Double, dy: Double, frame: CaptureFrame, constant: Bool) {
+        postedMove = nil
         guard dx.isFinite, dy.isFinite, dx != 0 || dy != 0,
               let from = usablePointer(frame, constant: constant) else { return }
         let to = Self.destination(from: from, dx: dx, dy: dy, display: frame.display)
@@ -168,6 +210,7 @@ public final class InputMonitor {
         move.setIntegerValueField(.mouseEventDeltaX, value: Int64(((to.x - from.x) * frame.display.scale).rounded()))
         move.setIntegerValueField(.mouseEventDeltaY, value: Int64(((to.y - from.y) * frame.display.scale).rounded()))
         move.post(tap: .cgSessionEventTap)
+        postedMove = PostedMove(from: from, to: to, time: frame.time)
     }
 
     nonisolated static func destination(from: CGPoint, dx: Double, dy: Double, display: CaptureDisplay) -> CGPoint {
@@ -179,15 +222,16 @@ public final class InputMonitor {
 
     public func trigger(eligible: Bool, spray: Bool, delay: Double, frame: CaptureFrame,
                         cursorTarget: CGRect? = nil) {
-        guard let point = usablePointer(frame, constant: false),
-              !InputBindings.physicallyPressed("Left"),
-              cursorTarget?.contains(frame.localPoint(point)) ?? true else {
-            release()
-            return
-        }
+        defer { postedMove = nil }
+        guard let sampled = usablePointer(frame, constant: false) else { release(); return }
+        let point = postedMove?.buttonPoint(sampled: sampled, time: frame.time) ?? sampled
+        guard !InputBindings.physicallyPressed("Left"),
+              cursorTarget?.contains(frame.localPoint(sampled)) ?? true,
+              cursorTarget?.contains(frame.localPoint(point)) ?? true
+        else { release(at: point); return }
         switch triggerState.update(eligible: eligible, spray: spray, delay: delay, now: now) {
         case .none: return
-        case .up: finishRelease()
+        case .up: finishRelease(at: point)
         case .down:
             // Prepare the matching release first, including for termination or a failed tap.
             guard let pointerSource,
@@ -216,17 +260,32 @@ public final class InputMonitor {
         }
     }
 
-    public func release() {
-        if triggerState.release(now: now) == .up { finishRelease() }
+    public func release() { release(at: nil) }
+
+    private func release(at point: CGPoint?) {
+        if triggerState.release(now: now) == .up { finishRelease(at: point) }
     }
 
-    private func finishRelease() {
+    private func finishRelease(at point: CGPoint?) {
         releaseTask?.cancel()
         releaseTask = nil
         guard let up = mouseUp else { return }
         mouseUp = nil
-        if let point = CGEvent(source: nil)?.location { up.location = point }
+        if let point = point ?? CGEvent(source: nil)?.location { up.location = point }
         up.timestamp = DispatchTime.now().uptimeNanoseconds
         up.post(tap: .cgSessionEventTap)
+    }
+}
+
+/// Quartz posts asynchronously. If a button event for the same observation
+/// still sees the pre-move cursor location, using that location would undo
+/// the move. Never override a fresh user position or a later observation.
+struct PostedMove {
+    let from: CGPoint
+    let to: CGPoint
+    let time: Double
+
+    func buttonPoint(sampled: CGPoint, time: Double) -> CGPoint {
+        time == self.time && sampled == from ? to : sampled
     }
 }

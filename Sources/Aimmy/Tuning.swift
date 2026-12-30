@@ -183,6 +183,7 @@ struct TuningView: View {
     }
 
     @ViewBuilder private var performance: some View {
+        AirControls(session: session)
         Panel("Runtime", "cpu") {
             HStack {
                 Text(session.prefs.model).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
@@ -205,11 +206,11 @@ struct TuningView: View {
                     }
                 }
             }
-            Adjust("Live FPS limit", $session.prefs.aim.fpsLimit, 0...240, 1, " fps").disabled(session.live)
+            Adjust("Live FPS limit", $session.prefs.aim.fpsLimit, session.prefs.airMode ? 1...30 : 0...240, 1, " fps").disabled(session.live)
             Toggle("Render live preview", isOn: $session.prefs.preview)
         }
         Panel("Performance test", "stopwatch") {
-            Hint("Measures preprocessing, inference and decoding on a synthetic frame after four warmups. Display capture and pointer movement are excluded. The suggested cap reserves 10% for other work.")
+            Hint("Measures preprocessing, inference and decoding on a synthetic frame after four warmups. Display capture and pointer movement are excluded. Air mode suggests up to 30 fps using slower frames in the test. Standard mode uses 90% of average throughput.")
             HStack {
                 Button("Run benchmark") { session.benchmark() }.buttonStyle(.borderedProminent)
                     .disabled(session.live || session.busy || session.detector == nil)
@@ -226,7 +227,7 @@ struct TuningView: View {
                             Text(String(format: "%.1f fps", result.fps))
                             Text(String(format: "%.2f ms", result.median))
                             Text(String(format: "%.2f ms", result.p95))
-                            Button("Use \(result.cap) fps") { session.use(result) }.disabled(session.live || session.busy)
+                            Button("Use \(session.prefs.suggestedCap(result)) fps") { session.use(result) }.disabled(session.live || session.busy)
                         }
                     }
                 }.monospacedDigit()

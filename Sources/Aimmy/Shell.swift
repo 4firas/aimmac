@@ -22,6 +22,7 @@ extension Session {
     var highlight: Color { Color(nsColor: NSColor(accent).blended(withFraction: 0.45, of: .white) ?? .white) }
     var status: String {
         if loading { return "Loading model" }
+        if waiting { return "Live · Waiting for hold" }
         if starting { return "Starting…" }
         if working { return "Running model" }
         if live { return prefs.aim.collectData ? "Live · Saving frames" : "Live" }
@@ -84,6 +85,19 @@ struct Shell: View {
         .alert("Aimmy", isPresented: Binding(get: { session.message != nil }, set: { if !$0 { session.message = nil } })) {
             Button("OK") { session.message = nil }
         } message: { Text(session.message ?? "") }
+        .alert("Check the active model", isPresented: $session.reviewPair) {
+            if session.suggestedFile != nil {
+                Button("Load suggested model") { session.useSuggestion() }
+            } else if session.suggestedEntry != nil {
+                Button("Install & use suggested model") { session.useSuggestion() }
+            } else {
+                Button("Browse models") { session.useSuggestion() }
+            }
+            Button("Keep current model") { session.keepModel() }
+            Button("Cancel", role: .cancel) { session.pendingConfig = nil }
+        } message: {
+            Text("This config suggests \(session.suggestion). Monitor is using \(session.prefs.model). Choose a model before starting live capture.")
+        }
         .tint(session.accent)
         .preferredColorScheme(.dark)
         .environment(\.colorScheme, .dark)
@@ -103,7 +117,7 @@ struct Shell: View {
             Divider()
             Button { session.page = .models } label: {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(session.prefs.model).font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                    Text(session.detector == nil ? "No model loaded" : session.prefs.model).font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                     Text(session.info.map { "\($0.precision)  ·  \($0.width) px  ·  \($0.backend.title)" } ?? "ONNX Runtime")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading)
@@ -155,7 +169,7 @@ struct Shell: View {
                     .frame(minWidth: 83)
             }
             .buttonStyle(.borderedProminent).tint(session.live ? Color.red : session.accent).controlSize(.large)
-            .disabled(!session.live && (session.busy || session.detector == nil))
+            .disabled(!session.live && (session.busy || session.detector == nil || session.fetching != nil))
         }.padding(.horizontal, 26).frame(height: 76)
     }
 }
@@ -168,13 +182,15 @@ struct Panel<Content: View>: View {
     var title: String
     var icon: String
     var content: Content
-    init(_ title: String, _ icon: String, @ViewBuilder content: () -> Content) {
+    var spacing: CGFloat
+    init(_ title: String, _ icon: String, spacing: CGFloat = 16, @ViewBuilder content: () -> Content) {
         self.title = title
         self.icon = icon
         self.content = content()
+        self.spacing = spacing
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: spacing) {
             Label(title, systemImage: icon).font(.system(size: 15, weight: .semibold))
             content
         }.frame(maxWidth: .infinity, alignment: .leading)

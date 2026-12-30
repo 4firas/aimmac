@@ -54,32 +54,37 @@ struct PointerMotion: Sendable {
     private var previous: Double?
     private var x = Axis()
     private var y = Axis()
-    private var paused = false
+    private var pausedAt: Double?
     private var predictor = MotionPredictor()
     private var path: MovementPath?
     private var method: PredictionMethod?
 
     mutating func pause(time: Double) {
-        previous = time
-        paused = true
+        pausedAt = time
     }
 
     mutating func step(error: CGPoint, measured: CGPoint, time: Double, settings s: AimSettings) -> CGPoint {
         let desiredMethod = s.predictions ? s.predictionMethod : nil
-        if method != desiredMethod { self = Self() }
+        // Don't replay several corrections at once after a stall. Allow two
+        // requested frame intervals for intentionally low capture rates.
+        let fps = s.fpsLimit.rounded()
+        let maxGap = max(1.0 / 15, fps > 0 ? 2 / fps : 0)
+        if method != desiredMethod || previous.map({ time > $0 + maxGap }) == true {
+            self = Self()
+        }
         if path != s.movementPath {
             previous = nil
             x = Axis()
             y = Axis()
-            paused = false
+            pausedAt = nil
         }
         method = desiredMethod
         path = s.movementPath
         let predicted = s.predictions ? predictor.update(measured, time: time, settings: s) : measured
         let command = s.movementPath.command(predicted, sensitivity: s.sensitivity)
-        let frames = previous.map { min(paused ? 1 : 4, max(0, (time - $0) * 60)) } ?? 1
+        let frames = (pausedAt ?? previous).map { min(pausedAt == nil ? 4 : 1, max(0, (time - $0) * 60)) } ?? 1
         previous = time
-        paused = false
+        pausedAt = nil
         let smoothing = s.emaEnabled ? s.smoothing : 1
         let jitter = Int(min(15, max(0, s.jitter)))
         let dx = jitter > 0 ? Int.random(in: -jitter...jitter) : 0

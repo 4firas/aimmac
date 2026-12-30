@@ -169,6 +169,63 @@ final class AimEngineTests: XCTestCase {
         XCTAssertEqual(resumed, .zero)
     }
 
+    func testStallResetsMotionExceptAtIntentionalLowFrameRate() {
+        var s = AimSettings()
+        s.aimAssist = true
+        s.jitter = 0
+        let input = [box(620)]
+        for cap in [0.0, 30, 10] {
+            var engine = AimEngine()
+            s.fpsLimit = cap
+            let first = engine.process(input, settings: s, time: 0, held: true)
+            let next = engine.process(input, settings: s, time: 0.1, held: true)
+            XCTAssertEqual(first.movement.x, 31)
+            XCTAssertEqual(next.movement.x, cap == 10 ? 106 : 31)
+        }
+    }
+
+    func testReacquisitionResetsOldPredictionAndEMAThroughMisses() {
+        var s = AimSettings()
+        s.jitter = 0
+        s.emaEnabled = true
+        s.predictions = true
+        s.predictionMethod = .shalloe
+        var motion = PointerMotion()
+        let before = CGPoint(x: 200, y: 0)
+        let after = CGPoint(x: 40, y: 0)
+        _ = motion.step(error: before, measured: before, time: 0, settings: s)
+        motion.pause(time: 0.04)
+        motion.pause(time: 0.08)
+        let resumed = motion.step(error: after, measured: after, time: 0.10, settings: s)
+        var fresh = PointerMotion()
+        XCTAssertEqual(resumed, fresh.step(error: after, measured: after, time: 0.10, settings: s))
+    }
+
+    func testAirPresetHoldsOneTargetAndDoesNotFollowFireKeyFOVChanges() {
+        var s = AimSettings()
+        s.aimAssist = true
+        s.dynamicFOV = true
+        s.dynamicFOVSize = 20
+        s.autoTrigger = true
+        s.constantTracking = true
+        s.applyAirPreset()
+        var engine = AimEngine()
+        let original = box(400)
+        let nearer = box(316)
+        let first = engine.process([original], settings: s, time: 0, held: true)
+        XCTAssertEqual(first.movement, CGPoint(x: 3, y: 0))
+        let firing = engine.process([nearer, original], settings: s, time: 1.0 / 30, held: true, dynamicHeld: true)
+        XCTAssertEqual(firing.fov, 200)
+        XCTAssertEqual(firing.target, original)
+        XCTAssertFalse(firing.trigger)
+        let miss = engine.process([nearer], settings: s, time: 2.0 / 30, held: true, dynamicHeld: true)
+        XCTAssertNil(miss.target)
+        XCTAssertEqual(miss.movement, .zero)
+        let released = engine.process([original], settings: s, time: 0.1, dynamicHeld: true)
+        XCTAssertEqual(released.movement, .zero)
+        XCTAssertFalse(released.trigger)
+    }
+
     func testDenseModelOutputFailsClosedAndRecovers() {
         var engine = AimEngine()
         var s = AimSettings()
