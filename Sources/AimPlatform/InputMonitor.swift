@@ -75,6 +75,10 @@ public final class InputMonitor {
         }
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
+        guard CGEvent.tapIsEnabled(tap: tap) else {
+            stop()
+            throw PlatformError.inputAccess
+        }
     }
 
     public func stop() {
@@ -135,19 +139,31 @@ public final class InputMonitor {
                 guard type == .keyUp || event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return }
                 pressed = type == .keyDown
             }
-        case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp:
+        case .leftMouseDown, .leftMouseUp:
+            key = "Left"
+            pressed = type == .leftMouseDown
+        case .rightMouseDown, .rightMouseUp:
+            key = "Right"
+            pressed = type == .rightMouseDown
+        case .otherMouseDown, .otherMouseUp:
             let button = Int(event.getIntegerValueField(.mouseEventButtonNumber))
-            guard InputBindings.buttons.indices.contains(button) else { return }
+            guard button >= 2, InputBindings.buttons.indices.contains(button) else { return }
             key = InputBindings.buttons[button]
-            pressed = type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown
+            pressed = type == .otherMouseDown
         default: return
         }
         let hold = key == state.bindings.aim || key == state.bindings.secondary || key == state.bindings.dynamic
         let changed = state.held.contains(key) != pressed && hold
         if hold {
             holdChecks.removeValue(forKey: key)?.cancel()
-            if type == .flagsChanged || (pressed && !InputBindings.physicallyPressed(key)) {
-                reconcileHold(key)
+            if type == .flagsChanged {
+                // A flagsChanged event doesn't identify a key-up or key-down.
+                // Never retry a release as a new press.
+                if pressed || !state.held.contains(key) {
+                    reconcileHold(key, pendingPress: !pressed)
+                }
+            } else if pressed && !InputBindings.physicallyPressed(key) {
+                reconcileHold(key, pendingPress: true)
             }
         }
         apply(key, pressed: pressed)
@@ -165,15 +181,25 @@ public final class InputMonitor {
         }
     }
 
-    /// The passive event tap can run just before the HID state table updates.
-    /// Reconcile that edge once, without polling while the gate is idle. A
-    /// subsequent up/down for the same binding cancels the pending check.
-    private func reconcileHold(_ key: String) {
+    /// A single early HID read can miss the entire press. Only retry an
+    /// observed edge, for at most 120 ms. Never grant output on a timer alone.
+    static func confirmHold(pendingPress: Bool, read: () -> Bool) async throws -> Bool {
+        for delay in [8, 16, 32, 64] {
+            try await Task.sleep(for: .milliseconds(delay))
+            try Task.checkCancellation()
+            let down = read()
+            if down || !pendingPress { return down }
+        }
+        return false
+    }
+
+    private func reconcileHold(_ key: String, pendingPress: Bool) {
         holdChecks[key] = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .milliseconds(8)) } catch { return }
+            guard let down = try? await Self.confirmHold(pendingPress: pendingPress, read: {
+                InputBindings.physicallyPressed(key)
+            }) else { return }
             guard !Task.isCancelled, let self, self.tap != nil else { return }
             self.holdChecks[key] = nil
-            let down = InputBindings.physicallyPressed(key)
             if self.state.held.contains(key) != down { self.apply(key, pressed: down) }
             self.onHoldChange?()
         }

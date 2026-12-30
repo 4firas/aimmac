@@ -1,11 +1,40 @@
 import AppKit
 import CoreVideo
+import ScreenCaptureKit
 import XCTest
 @testable import AimPlatform
 
 final class CaptureTests: XCTestCase {
     private let retina = CaptureDisplay(id: 2, name: "Retina", bounds: CGRect(x: -1000, y: -300, width: 1000, height: 800), scale: 2)
     private let tiny = CaptureDisplay(id: 3, name: "Tiny", bounds: CGRect(x: 0, y: 0, width: 5, height: 3), scale: 1)
+
+    func testFirstDisplayFrameIsFreshAndIdleNeverReplaysIt() {
+        XCTAssertTrue(ScreenSink.hasFreshImage(.started))
+        XCTAssertTrue(ScreenSink.hasFreshImage(.complete))
+        XCTAssertFalse(ScreenSink.hasFreshImage(.idle))
+        XCTAssertFalse(ScreenSink.hasFreshImage(.blank))
+        XCTAssertFalse(ScreenSink.hasFreshImage(.suspended))
+        XCTAssertFalse(ScreenSink.hasFreshImage(.stopped))
+    }
+
+    func testDisplayTicksUseHoldClockWithoutRetimingStaleSamples() throws {
+        let before = ProcessInfo.processInfo.systemUptime
+        let ticks = mach_absolute_time()
+        let time = try XCTUnwrap(ScreenSink.captureTime(displayTicks: ticks, presentation: 0.5))
+        let after = ProcessInfo.processInfo.systemUptime
+        XCTAssertGreaterThanOrEqual(time, before - 0.001)
+        XCTAssertLessThanOrEqual(time, after + 0.001)
+        XCTAssertEqual(ScreenSink.captureTime(displayTicks: ticks, presentation: .nan), time)
+        XCTAssertEqual(ScreenSink.captureTime(displayTicks: nil, presentation: 1.5), 1.5)
+        XCTAssertEqual(ScreenSink.captureTime(displayTicks: 0, presentation: 2.5), 2.5)
+        XCTAssertNil(ScreenSink.captureTime(displayTicks: 0, presentation: 0))
+        XCTAssertNil(ScreenSink.captureTime(displayTicks: nil, presentation: .nan))
+        XCTAssertNil(ScreenSink.captureTime(displayTicks: nil, presentation: .infinity))
+        var state = BindingState(bindings: InputBindings())
+        _ = state.handle("Right", pressed: true, now: time - 0.01)
+        XCTAssertTrue(state.permits(frameTime: time, now: time + 0.04, constant: false))
+        XCTAssertFalse(state.permits(frameTime: time, now: time + 0.26, constant: false))
+    }
 
     func testCenteredCropOnRetinaIsZeroCopy() throws {
         let crop = try FrameCrop(display: retina, size: 640, follow: false)
@@ -194,6 +223,38 @@ final class CaptureTests: XCTestCase {
 }
 
 final class InputStateTests: XCTestCase {
+    @MainActor func testLatePhysicalHoldConfirmationAndRelease() async throws {
+        var reads = 0
+        let confirmed = try await InputMonitor.confirmHold(pendingPress: true) {
+            reads += 1
+            return reads == 3
+        }
+        XCTAssertTrue(confirmed)
+        XCTAssertEqual(reads, 3)
+        let released = try await InputMonitor.confirmHold(pendingPress: false) {
+            reads += 1
+            return false
+        }
+        XCTAssertFalse(released)
+        XCTAssertEqual(reads, 4)
+    }
+
+    @MainActor func testCancelledHoldCheckCannotWakeSession() async {
+        let pending = Task { @MainActor in
+            try await InputMonitor.confirmHold(pendingPress: true) {
+                XCTFail("A newer key-up superseded this press")
+                return true
+            }
+        }
+        pending.cancel()
+        do {
+            _ = try await pending.value
+            XCTFail("Expected cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+    }
+
     func testButtonCannotRewindSameFrameMotionOrOverridePhysicalInput() {
         let origin = CGPoint(x: 12, y: 16)
         let destination = CGPoint(x: 34, y: 56)

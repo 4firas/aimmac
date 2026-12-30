@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 import AimCore
+import AimPlatform
 import AimKit
 import AimInference
 @testable import Aimmy
@@ -33,6 +34,9 @@ final class AppTests: XCTestCase {
             session.page = .monitor
             try await render(session, to: destination.appendingPathComponent("Minimum.png"),
                              view: AnyView(Shell(session: session).frame(width: 946, height: 642)))
+            try await render(session, to: destination.appendingPathComponent("ConfigCatalog.png"),
+                             view: AnyView(LibraryView(session: session, isModel: false, browser: true)
+                                .environment(\.colorScheme, .dark).background(Color(white: 0.075))))
             try await render(session, to: destination.appendingPathComponent("Catalog.png"),
                              view: AnyView(LibraryView(session: session, isModel: true, browser: true)
                                 .environment(\.colorScheme, .dark).background(Color(white: 0.075))))
@@ -196,6 +200,10 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(session.prefs.config, "Example.cfg")
         let next = Session(library: library, defaults: defaults, recommendsAir: true)
         XCTAssertEqual(next.prefs.model, other.lastPathComponent)
+        XCTAssertFalse(next.modelMismatch, "Explicit choice should survive a permission restart")
+        next.prefs.aim.suggestedModel = "A different file.onnx"
+        XCTAssertTrue(next.modelMismatch)
+        next.prefs.aim.suggestedModel = "aiov10"
         XCTAssertTrue(next.modelMismatch)
         XCTAssertEqual(next.suggestedFile, library.bundled)
         next.useSuggestion()
@@ -272,12 +280,75 @@ final class AppTests: XCTestCase {
         session.allowed = []
         try await render(session, to: destination.appendingPathComponent("Mismatch.png"),
                          view: AnyView(Shell(session: session).frame(width: 946, height: 642)))
+        let appPath = URL(fileURLWithPath: "/Applications/Aimmy.app")
+        let copy = AppLocation(url: appPath, otherCopies: [], version: "0.2.1")
+        let panel = AnyView(AccessPanel(session: session, location: copy, expanded: true).padding(20)
+            .frame(width: 800, height: 660).environment(\.colorScheme, .dark).background(Color(white: 0.075)))
+        try await render(session, to: destination.appendingPathComponent("Access.png"), view: panel)
+        session.prefs.aim.suggestedModel = "Phantom Forces (4K) by valk.onnx"
+        try await render(session, to: destination.appendingPathComponent("Choices.png"),
+                         view: AnyView(ModelResolutionView(session: session).environment(\.colorScheme, .dark)
+                            .background(Color(white: 0.075))))
         session.prefs.aim.suggestedModel = ""
         session.live = true
         session.waiting = true
         session.hotkeys = true
         try await render(session, to: destination.appendingPathComponent("Waiting.png"))
         session.stop()
+    }
+
+    @MainActor
+    func testAccessRecoveryAndAirPreset() async throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let s = Session(library: Library(root: dir), defaults: nil, recommendsAir: false)
+        s.updateAccess([.screen])
+        XCTAssertTrue(s.missing.isEmpty)
+        s.prefs.aim.aimAssist = true
+        XCTAssertEqual(s.missing, [.keys, .pointer])
+        s.updateAccess([.screen, .keys, .pointer])
+        XCTAssertTrue(s.missing.isEmpty)
+        s.prefs.aim.suggestedModel = "Removed.onnx"
+        s.prefs.config = "Legacy.cfg"
+        XCTAssertTrue(s.modelMismatch)
+        s.setAirMode(true)
+        XCTAssertFalse(s.modelMismatch)
+        XCTAssertTrue(s.prefs.config.isEmpty)
+        s.setAirMode(false)
+        XCTAssertTrue(s.modelMismatch)
+        XCTAssertEqual(s.prefs.config, "Legacy.cfg")
+        s.keepModel()
+        XCTAssertFalse(s.modelMismatch)
+        s.setAirMode(true)
+        s.setAirMode(false)
+        XCTAssertFalse(s.modelMismatch)
+        XCTAssertEqual(s.prefs.config, "Legacy.cfg")
+        s.live = true
+        s.updateAccess([.screen, .keys])
+        XCTAssertFalse(s.live)
+        XCTAssertEqual(s.page, .settings)
+        XCTAssertNotNil(s.accessProblem)
+        XCTAssertTrue(Session.canProbe(selected: 42, active: 42, grants: [.screen]))
+        XCTAssertFalse(Session.canProbe(selected: 42, active: 1, grants: [.screen]))
+        XCTAssertFalse(Session.canProbe(selected: 42, active: 42, grants: [.keys, .pointer]))
+        XCTAssertFalse(Session.canProbe(selected: 0, active: 0, grants: [.screen]))
+        let probe = ScreenCapture()
+        s.screenProbe = probe
+        s.checkingDisplay = true
+        s.finishProbe(ScreenCapture(), result: "Late reply")
+        XCTAssertTrue(s.checkingDisplay)
+        XCTAssertNil(s.screenTestResult)
+        s.finishProbe(probe, result: "One frame", success: true)
+        try await settle(s)
+        XCTAssertEqual(s.screenTestResult, "One frame")
+        XCTAssertNotNil(s.accessProblem)
+        s.finishProbe(probe, result: "Late error")
+        XCTAssertEqual(s.screenTestResult, "One frame")
+        for path in ["/private/var/AppTranslocation/id/d/Aimmy.app", "/Downloads/Aimmy.app", "/Applications/Aimmy Backup.abc/Aimmy.app"] {
+            XCTAssertTrue(AppLocation(url: URL(fileURLWithPath: path), otherCopies: [], version: "test").temporary)
+        }
+        XCTAssertFalse(AppLocation(url: URL(fileURLWithPath: "/Applications/Aimmy.app"), otherCopies: [], version: "test").temporary)
     }
 
     @MainActor private func settle(_ session: Session) async throws {

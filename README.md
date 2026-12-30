@@ -1,6 +1,6 @@
 # Aimmy for macOS
 
-**[Download Aimmy 0.2.0 for Apple silicon](https://github.com/4firas/aimmac/releases/download/v0.2.0/Aimmy-macOS-arm64.zip)** · [Release notes](https://github.com/4firas/aimmac/releases/tag/v0.2.0) · [SHA-256](https://github.com/4firas/aimmac/releases/download/v0.2.0/Aimmy-macOS-arm64.zip.sha256)
+**[Download Aimmy 0.2.1 for Apple silicon](https://github.com/4firas/aimmac/releases/download/v0.2.1/Aimmy-macOS-arm64.zip)** · [Release notes](https://github.com/4firas/aimmac/releases/tag/v0.2.1) · [SHA-256](https://github.com/4firas/aimmac/releases/download/v0.2.1/Aimmy-macOS-arm64.zip.sha256)
 
 An independent Mac port of [Aimmy](https://github.com/Babyhamsta/Aimmy/tree/e79b0d0846e6a8f0346871a4e629574997ca7f86). Works on Apple silicon Macs running macOS 14 or later. The app includes the AIOv10 model and runs it locally. No coding, Xcode or model conversion needed.
 
@@ -13,15 +13,24 @@ An independent Mac port of [Aimmy](https://github.com/Babyhamsta/Aimmy/tree/e79b
 <details>
 <summary>Optional one-line install or update in Terminal</summary>
 
-The [installer](scripts/install.sh) downloads the prebuilt app, compares its checksum with the release asset, checks the bundle signature and installs it in your home Applications folder. It backs up a replaced copy in that folder. It does not ask for an administrator password or open the app.
+The [installer](scripts/install.sh) downloads the prebuilt app, compares its checksum with the release asset, checks the bundle signature and installs it in your home Applications folder. It backs up a replaced copy as a ZIP in that folder. It does not ask for an administrator password or open the app.
 
 ```sh
-installer=$(/usr/bin/curl -qfsSL --proto '=https' https://raw.githubusercontent.com/4firas/aimmac/v0.2.0/scripts/install.sh) && /bin/bash -c "$installer"
+installer=$(/usr/bin/curl -qfsSL --proto '=https' https://raw.githubusercontent.com/4firas/aimmac/v0.2.1/scripts/install.sh) && /bin/bash -c "$installer"
 ```
 
 After installation, open Finder, press **Shift-Command-G**, enter `~/Applications` and open **Aimmy**. If you previously installed a separate copy in the system Applications folder, make sure you launch the new one.
 
 </details>
+
+### If permissions still show as missing after an update
+
+1. Open **Aimmy → Settings** in the sidebar. Check that it says **Running Aimmy 0.2.1**. Click **Show this copy**. If you launched from Downloads, quit with Command-Q and open the copy in Applications.
+2. Click **Request access** for each permission marked **Needed**. macOS requires you to approve access. If a prompt doesn't appear, use **Open settings** next to that permission.
+3. If the switch is already on for an old copy, remove only the old Aimmy entry with the minus button where available. Add the app shown in Finder with the plus button, and enable it. Quit and reopen that same copy, then click **Check again**.
+4. Click **Test screen**. A successful check reports the size of one frame from your selected display. The frame is discarded. This checks screen access independently of the model, keyboard and pointer. Enable **Aim assist** again after restarting if you use it.
+
+[Apple’s screen recording guide](https://support.apple.com/guide/mac-help/control-access-to-screen-and-system-audio-recording-mchld6aa7d23/mac) · [Apple’s Accessibility guide](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac)
 
 ## Quick start on an M1 Air
 
@@ -37,7 +46,7 @@ After installation, open Finder, press **Shift-Command-G**, enter `~/Application
 
 **Live preview** draws a copy of the screen inside Aimmy. Live detection needs screen capture, even with the preview off. In Air mode with hold-based assist, preview off, and no recording or constant tracking, the model and player boxes pause between holds. The capture stream stays open. Detection-only use runs continuously.
 
-Air mode starts at 30 fps, filters out lower-confidence boxes, narrows the aim area and turns off random jitter, prediction, automatic clicks, capture saving and the model-switch shortcut. Turning it off restores your earlier tuning. Applying a config can change tuning values, including jitter. In Air mode the frame limit stays at or below 30.
+Air mode starts at 30 fps, filters out lower-confidence boxes, narrows the aim area and turns off random jitter, prediction, automatic clicks, capture saving and the model-switch shortcut. Switching it on starts with the Air preset and clears the previous config suggestion. Turning it off restores your earlier tuning. Applying a config can change tuning values, including jitter. In Air mode the frame limit stays at or below 30.
 
 If your other app still stutters, stop capture and try **Performance → Live FPS limit → 20**. Run **Performance → Run benchmark** for a suggested limit on your Mac. Fixed-size models set their own input size. If movement jumps, check the model first, then check **Movement → Jitter** is zero.
 
@@ -47,7 +56,9 @@ If your other app still stutters, stop capture and try **Performance → Live FP
 
 The built-in catalog lists 95 models and 17 configs. **Refresh** fetches the current GitHub catalog for the session. Installed files are checked against their selected Git revision. Only load models you trust.
 
-**Configs → Install & apply** imports a community config. If it suggests a different model, you can load the suggested one or deliberately keep the current one. If the suggested file is no longer available, choose an installed model and reapply the config. A failed load keeps the last working model. You can also drop an ONNX file or Aimmy `.cfg` into the window.
+**Configs → Install & apply** imports a community config. If it suggests a different model, you can load the suggested one or deliberately keep the current one. If you see **Suggested model unavailable**, the named model isn’t in the current catalog or installed locally. Click **Keep current model** to apply the config with your loaded model, or choose an alternative from the same window. Aimmy remembers the choice across restarts while the pair stays active. An alternative can give different results. A failed load keeps the last working model. You can also drop an ONNX file or Aimmy `.cfg` into the window.
+
+![Choosing a model when the suggested file is missing](Docs/ModelChoice.png)
 
 ## Live access and controls
 

@@ -236,29 +236,7 @@ struct TuningView: View {
     }
 
     @ViewBuilder private var settings: some View {
-        Panel("macOS permissions", "lock.shield") {
-            ForEach(Access.allCases, id: \.self) { permission in
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(permission.rawValue).fontWeight(.medium)
-                        Hint(permission.detail)
-                    }
-                    Spacer()
-                    if session.allowed.contains(permission) {
-                        Label("Allowed", systemImage: "checkmark.circle").foregroundStyle(.mint)
-                    } else {
-                        Button("Request access") { permission.request(); session.refreshAccess() }
-                            .accessibilityLabel("Request \(permission.rawValue)")
-                    }
-                }
-            }
-            Divider()
-            HStack {
-                Hint("After changing permissions, quit and reopen Aimmy if required.")
-                Spacer()
-                Button("Check again") { session.refreshAccess() }
-            }
-        }
+        AccessPanel(session: session)
         HStack(alignment: .top, spacing: 18) {
             Panel("Training data", "photo.stack") {
                 Toggle("Save live frames", isOn: $session.prefs.aim.collectData).disabled(session.live)
