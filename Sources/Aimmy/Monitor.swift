@@ -82,9 +82,9 @@ struct MonitorView: View {
                         .help(session.loadingName ?? session.prefs.model)
                     if session.modelMismatch {
                         Button { session.reviewPair = true } label: {
-                            Label("Config suggests another model", systemImage: "exclamationmark.triangle")
+                            Label(session.suggestedModelMissing ? "Suggested model missing…" : "Review suggested model", systemImage: "exclamationmark.triangle")
                                 .foregroundStyle(.orange)
-                        }.buttonStyle(.plain).disabled(session.live || session.busy)
+                        }.buttonStyle(.plain).disabled(session.live || session.busy || session.fetching != nil)
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         Picker("Compute", selection: Binding(get: { session.prefs.backend }, set: { value in
@@ -115,7 +115,7 @@ struct MonitorView: View {
                          session.needsOutput ? "Input is active outside Aimmy on the selected display." : "Live detection only. Pointer control is off.")
                 } else if !session.missing.isEmpty {
                     Button { session.page = .settings } label: {
-                        Label("Set up live access", systemImage: "lock.shield").foregroundStyle(session.highlight)
+                        Label("Set up live access (\(session.missing.count) needed)", systemImage: "lock.shield").foregroundStyle(session.highlight)
                     }.buttonStyle(.plain)
                     if !session.modelMismatch {
                         Hint("Test an image first. Live capture needs \(session.missing.map(\.rawValue).joined(separator: ", ")).")
@@ -134,9 +134,13 @@ struct MonitorView: View {
             VStack(spacing: 12) {
                 Image(systemName: session.waiting ? "pause.circle" : "waveform.path.ecg")
                     .font(.system(size: 40, weight: .light)).foregroundStyle(session.highlight)
-                Text(session.waiting ? "Waiting for an aim key" : "Detection running")
+                Text(session.waiting ? "Waiting for an aim key" : session.lateFrame ? "Waiting for a fresh frame" : session.receivedFrame ? "Detection running" : "Waiting for a new frame")
                     .font(.title3.weight(.semibold))
                 Text(session.waiting ? "Hold \(session.holdHint) outside Aimmy. Release to pause." :
+                    session.lateFrame ? "An out-of-date frame was skipped. Try Core ML and a lower FPS limit." :
+                    session.frameDelayed ? "Try moving content on the selected display. If nothing changes, stop and test the screen in Settings." :
+                    !session.receivedFrame ? "Keep the selected display active." :
+                    !session.needsOutput ? "Detection only. Stop and enable Aim assist if you want pointer movement." :
                     "The selected display is being analysed without drawing a preview.")
                     .foregroundStyle(.secondary).multilineTextAlignment(.center).lineSpacing(2)
                 Text(session.prefs.model).lineLimit(2).truncationMode(.middle).font(.callout).foregroundStyle(session.highlight)

@@ -1,12 +1,11 @@
 """Local release checks, with a fake home, no network, and no app launches.
 
-python3 scripts/test-installer.py PATH_TO_0.1.0_ZIP [--release PATH_TO_0.2.0_ZIP]
+python3 scripts/test-installer.py PATH_TO_0.1.0_ZIP --previous PATH_TO_0.2.0_ZIP [--release PATH_TO_0.2.1_ZIP]
 Optionally use --scratch to choose where temporary homes are created.
 """
 import argparse
 from contextlib import contextmanager
 import hashlib
-import os
 from pathlib import Path
 import plistlib
 import shutil
@@ -17,15 +16,17 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 ARCHIVE = "Aimmy-macOS-arm64.zip"
 SCRIPT = (HERE / "install.sh").read_text()
-# Substitute only the transport. The real installer takes no URL or target overrides.
+# Substitute the transport and system-wide app lookup. Production takes no overrides.
 assert SCRIPT.count("/usr/bin/curl ") == 1
+assert SCRIPT.count("system=/Applications/Aimmy.app") == 1
 MOCKED = r'''
 mock_download() {
     while [[ $# -gt 0 && $1 != --output ]]; do shift; done
-    [[ $# == 3 && "$3" == "https://github.com/4firas/aimmac/releases/download/v0.2.0/${2##*/}" ]] || return 1
+    [[ $# == 3 && "$3" == "https://github.com/4firas/aimmac/releases/download/v0.2.1/${2##*/}" ]] || return 1
     cp -X "$FIXTURES/${2##*/}" "$2"
 }
-''' + SCRIPT.replace("/usr/bin/curl ", "mock_download ")
+''' + SCRIPT.replace("/usr/bin/curl ", "mock_download ").replace(
+    "system=/Applications/Aimmy.app", 'system="$FIXTURES/System Applications/Aimmy.app"')
 
 
 def run(*args):
@@ -57,7 +58,7 @@ def version(app):
     return plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
 
 
-def check(old, release, root):
+def check(old, previous_zip, release, root):
     fixtures = root / "fake GitHub"
     fixtures.mkdir()
     archive = fixtures / ARCHIVE
@@ -75,13 +76,41 @@ def check(old, release, root):
         assert (result.returncode == 0) == success and expected in output, output
         assert not list((home / "Applications").glob(".Aimmy-install.*")), "stale work area"
         print("PASS", expected)
+        return output
+
+    def verify_backup(paths, source, old_version):
+        backups = list(paths.glob("Aimmy Backup.*/Aimmy-*.zip"))
+        assert len(backups) == 1 and backups[0].name == f"Aimmy-{old_version}.zip"
+        assert list(paths.rglob("*.app")) == [paths / "Aimmy.app"]
+        with tempfile.TemporaryDirectory() as tmp:
+            unpacked = Path(tmp)
+            run("/usr/bin/ditto", "-x", "-k", backups[0], unpacked / "backup")
+            run("/usr/bin/tar", "-xf", source, "-C", unpacked)
+            restored = unpacked / "backup/Aimmy.app"
+            assert version(restored) == old_version
+            run("/usr/bin/diff", "-qr", restored, unpacked / "Aimmy.app")
+            run("/usr/bin/codesign", "--verify", "--deep", "--strict=symlinks", restored)
 
     home = root / "A user's home $()"
     apps = home / "Applications"
     target = apps / "Aimmy.app"
-    install(home, "Installed Aimmy 0.2.0")
-    assert version(target) == "0.2.0"
-    install(home, "already installed")
+    first = install(home, "Installed Aimmy 0.2.1")
+    assert version(target) == "0.2.1"
+    assert f"Open {target} directly in Finder" in first and "Another copy" not in first
+    shared = fixtures / "System Applications/Aimmy.app"
+    shared.mkdir(parents=True)
+    marker = shared / "KEEP"
+    marker.write_text("untouched")
+    duplicate = install(home, "already installed")
+    assert f"Another copy was left untouched at {shared}" in duplicate
+    assert str(target) in duplicate and "Privacy & Security" in duplicate
+    assert marker.read_text() == "untouched"
+    legacy = apps / "Aimmy Backup.legacy/Aimmy.app"
+    legacy.mkdir(parents=True)
+    legacy_marker = legacy / "KEEP"
+    legacy_marker.write_text("untouched")
+    install(home, f"Another copy was left untouched at {legacy}")
+    assert legacy_marker.read_text() == "untouched"
 
     upgrade = root / "Upgrade"
     paths = upgrade / "Applications"
@@ -99,14 +128,26 @@ def check(old, release, root):
     assert interrupted != MOCKED
     install(upgrade, "Could not stage", False, interrupted)
     assert version(previous) == "0.1.0" and not list(paths.glob("Aimmy Backup.*"))
+    bad_backup = MOCKED.replace('/usr/bin/ditto -x -k "$recovery"', 'false')
+    assert bad_backup != MOCKED
+    install(upgrade, "Could not verify the backup", False, bad_backup)
+    assert version(previous) == "0.1.0" and not list(paths.glob("Aimmy Backup.*"))
     failing = MOCKED.replace('mv "$new" "$target" ||', 'false ||')
     assert failing != MOCKED
     install(upgrade, "Could not install the new app", False, failing)
     assert version(previous) == "0.1.0" and not list(paths.glob("Aimmy Backup.*"))
     install(upgrade, "previous app is in")
-    assert version(previous) == "0.2.0"
-    backups = list(paths.glob("Aimmy Backup.*/Aimmy.app"))
-    assert len(backups) == 1 and version(backups[0]) == "0.1.0"
+    assert version(previous) == "0.2.1"
+    verify_backup(paths, old, "0.1.0")
+
+    recent = root / "Recent upgrade"
+    recent_apps = recent / "Applications"
+    recent_apps.mkdir(parents=True)
+    run("/usr/bin/tar", "-xf", previous_zip, "-C", recent_apps)
+    assert version(recent_apps / "Aimmy.app") == "0.2.0"
+    install(recent, "Aimmy-0.2.0.zip")
+    assert version(recent_apps / "Aimmy.app") == "0.2.1"
+    verify_backup(recent_apps, previous_zip, "0.2.0")
 
     conflict = root / "Unrelated"
     folder = conflict / "Applications/Aimmy.app"
@@ -145,15 +186,16 @@ def check(old, release, root):
         z.writestr("Aimmy.app/Contents/Info.plist", b"bad")
     rehash()
     install(home, "incomplete", False)
-    assert version(target) == "0.2.0"
+    assert version(target) == "0.2.1"
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("old", type=Path)
+    parser.add_argument("--previous", type=Path, required=True)
     parser.add_argument("--release", type=Path)
     parser.add_argument("--scratch", type=Path, default=None)
     opts = parser.parse_args()
     with signed_fixture(opts.old, opts.release) as release:
         with tempfile.TemporaryDirectory(dir=opts.scratch, prefix="Aimmy Test ") as temp:
-            check(opts.old, release, Path(temp).resolve())
+            check(opts.old, opts.previous, release, Path(temp).resolve())

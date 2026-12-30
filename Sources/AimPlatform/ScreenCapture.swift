@@ -141,6 +141,22 @@ final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate {
         if lock.withLock({ active }) { onError(error) }
     }
 
+    /// ScreenCaptureKit supplies the WindowServer display instant as Mach
+    /// absolute ticks. Use the host clock shared with hold and freshness checks.
+    /// A missing timestamp must never make an old frame fresh at callback time.
+    static func captureTime(displayTicks: UInt64?, presentation: Double) -> Double? {
+        if let displayTicks, displayTicks != 0 {
+            let host = CMClockMakeHostTimeFromSystemUnits(displayTicks).seconds
+            if host.isFinite && host > 0 { return host }
+        }
+        return presentation.isFinite && presentation > 0 ? presentation : nil
+    }
+
+    static func hasFreshImage(_ status: SCFrameStatus) -> Bool {
+        // The first image may be the only changed image on a static display.
+        status == .complete || status == .started
+    }
+
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, sampleBuffer.isValid, lock.withLock({ active }),
               let items = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
@@ -151,8 +167,10 @@ final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate {
             onError(PlatformError.frameUnavailable)
             return
         }
-        let time = sampleBuffer.presentationTimeStamp.seconds
-        guard status == .complete, time.isFinite, !gate.isIdle, let source = sampleBuffer.imageBuffer else { return }
+        guard Self.hasFreshImage(status), !gate.isIdle, sampleBuffer.dataReadiness == .ready,
+              let source = sampleBuffer.imageBuffer,
+              let time = Self.captureTime(displayTicks: (items.first?[.displayTime] as? NSNumber)?.uint64Value,
+                                          presentation: sampleBuffer.presentationTimeStamp.seconds) else { return }
         let pointer = CGEvent(source: nil)?.location ?? CGPoint(x: -1e6, y: -1e6)
         enqueue(source, cursor: pointer, time: time)
     }

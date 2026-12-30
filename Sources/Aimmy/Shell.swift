@@ -22,6 +22,9 @@ extension Session {
     var highlight: Color { Color(nsColor: NSColor(accent).blended(withFraction: 0.45, of: .white) ?? .white) }
     var status: String {
         if loading { return "Loading model" }
+        if checkingDisplay { return "Testing screen" }
+        if lateFrame { return "Skipped stale frame" }
+        if frameDelayed { return "Waiting for frame" }
         if waiting { return "Live · Waiting for hold" }
         if starting { return "Starting…" }
         if working { return "Running model" }
@@ -85,18 +88,8 @@ struct Shell: View {
         .alert("Aimmy", isPresented: Binding(get: { session.message != nil }, set: { if !$0 { session.message = nil } })) {
             Button("OK") { session.message = nil }
         } message: { Text(session.message ?? "") }
-        .alert("Check the active model", isPresented: $session.reviewPair) {
-            if session.suggestedFile != nil {
-                Button("Load suggested model") { session.useSuggestion() }
-            } else if session.suggestedEntry != nil {
-                Button("Install & use suggested model") { session.useSuggestion() }
-            } else {
-                Button("Browse models") { session.useSuggestion() }
-            }
-            Button("Keep current model") { session.keepModel() }
-            Button("Cancel", role: .cancel) { session.pendingConfig = nil }
-        } message: {
-            Text("This config suggests \(session.suggestion). Monitor is using \(session.prefs.model). Choose a model before starting live capture.")
+        .sheet(isPresented: $session.reviewPair, onDismiss: { session.pendingConfig = nil }) {
+            ModelResolutionView(session: session)
         }
         .tint(session.accent)
         .preferredColorScheme(.dark)

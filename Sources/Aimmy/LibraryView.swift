@@ -53,10 +53,12 @@ struct LibraryView: View {
             }.padding(11).background(.black.opacity(0.23), in: RoundedRectangle(cornerRadius: 9))
             if !isModel, !session.suggestion.isEmpty {
                 HStack {
-                    Hint("Suggested model · \(session.suggestion)")
+                    Hint(session.suggestedModelMissing ? "Unavailable · \(session.suggestion)" : "Suggested model · \(session.suggestion)")
                     Spacer()
                     if session.modelMismatch {
-                        Button("Check model") { session.reviewPair = true }.disabled(session.busy || session.live)
+                        Button("Check model") { session.reviewPair = true }.disabled(session.busy || session.live || session.fetching != nil)
+                    } else if session.approvedPair != nil && session.detector != nil {
+                        Label("Using \(session.prefs.model)", systemImage: "checkmark.circle").lineLimit(1).foregroundStyle(session.highlight)
                     } else if let file = session.suggestedFile, session.detector != nil, file == session.modelURL {
                         Label("Matched", systemImage: "checkmark.circle").foregroundStyle(session.highlight)
                     }
@@ -76,7 +78,7 @@ struct LibraryView: View {
                     LazyVStack(spacing: 0) {
                         if online {
                             ForEach(remote) { item in
-                                row(item.name, note: "Aimmy community", selected: false) {
+                                row(item.name, note: catalogNote(item), selected: false) {
                                     if let file = local.first(where: { $0.lastPathComponent == item.name }) {
                                         if isModel && item.name == current && session.detector != nil {
                                             Label("Loaded", systemImage: "checkmark.circle.fill").foregroundStyle(session.highlight)
@@ -126,6 +128,13 @@ struct LibraryView: View {
                 Button("Cancel", role: .cancel) {}
             }
     }
+    private func catalogNote(_ item: Catalog.Entry) -> String {
+        guard !item.isModel, let model = session.suggestedName(forConfig: item.name) else { return "Aimmy community" }
+        return session.suggestedModelMissing(forConfig: item.name)
+            ? "Unavailable · \(model) · You can use your current model"
+            : "Suggests \(model)"
+    }
+
     private func row<Buttons: View>(_ name: String, note: String, selected: Bool, @ViewBuilder buttons: () -> Buttons) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
@@ -133,7 +142,7 @@ struct LibraryView: View {
                     .foregroundStyle(selected ? session.highlight : .secondary)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(name).fontWeight(.medium).lineLimit(2).truncationMode(.middle)
-                    Text(note).font(.caption).foregroundStyle(.secondary)
+                    Text(note).font(.caption).foregroundStyle(note.hasPrefix("Unavailable") ? Color.orange : .secondary).lineLimit(2)
                 }
                 Spacer()
                 buttons()

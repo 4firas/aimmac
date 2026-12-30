@@ -1,5 +1,12 @@
 # Release verification
 
+## 0.2.1 · 30 December 2026
+
+- 58 Swift tests passed on an M5 Max. The suite checked the original 17 config files and their Git blob hashes. Ten suggestions matched directly, three resolved through filename aliases and four referenced names absent from the pinned catalog. Alternatives require an explicit choice.
+- The tests cover remembering a confirmed pairing after relaunch, switching Air mode on and off, handling a missing model, late key state, first-frame delivery, display selection changes and rejected callbacks from an old test. The permission panel and model chooser were rendered offscreen.
+- The release ZIP passed 16 installer cases using a simulated download and isolated homes, including upgrades from 0.1.0 and 0.2.0, backup verification, rollback and duplicate-copy detection.
+- Permission state and input were simulated. No privacy settings were changed and no personal display was captured. A real M1 Air, a live game, macOS approval prompts and the end-to-end screen test on a granted device remain unverified. The build is ad-hoc signed and has no Apple notarization.
+
 ## 0.2.0 · 30 December 2026
 
 Tested on an Apple M5 Max running macOS 27.3, Swift 6.4.4 and ONNX Runtime 1.32.0. This release has **no M1 hardware or live game benchmark**. The Air mode limit controls how often Aimmy requests frames. It cannot guarantee a frame rate.

@@ -29,18 +29,36 @@ check_app() {
     done
 }
 
+show_location() {
+    local other system=/Applications/Aimmy.app
+    for other in "$system" "$apps"/Aimmy\ Backup.*/Aimmy.app; do
+        if [[ -d "$other" && ! "$other" -ef "$target" ]]; then
+            printf 'Another copy was left untouched at %s. Quit that copy before opening this one.\n' "$other"
+        fi
+    done
+    printf 'Open %s directly in Finder.\n' "$target"
+    printf 'If macOS asks for access again, select that same app in System Settings > Privacy & Security.\n'
+}
+
 cleanup() {
-    if [[ -n "$backup" && -d "$backup/Aimmy.app" && ! -e "$target" && ! -L "$target" ]]; then
-        mv "$backup/Aimmy.app" "$target" || printf 'Previous copy saved in %s\n' "$backup" >&2
+    if [[ -n "$backup" && -d "$ready/Previous" && ! -e "$target" && ! -L "$target" ]]; then
+        if ! mv "$ready/Previous" "$target"; then
+            printf 'Restore the previous app from %s/Aimmy-%s.zip. Original retained in %s/Previous.\n' "$backup" "$old" "$ready" >&2
+            ready=
+        fi
     fi
-    if [[ -n "$backup" ]]; then rmdir "$backup" 2>/dev/null || true; fi
+    if [[ -n "$backup" && -n "$ready" && ! -e "$ready/Previous" ]]; then
+        # No swap happened, or the original was restored in place.
+        rm -f "$backup/Aimmy-$old.zip"
+        rmdir "$backup" 2>/dev/null || true
+    fi
     if [[ -n "$ready" ]]; then rm -rf "$ready"; fi
     rm -rf "$stage"
     if [[ "$locked" == yes ]]; then rmdir "$lock" || true; fi
 }
 
 install_aimmy() {
-    version=0.2.0
+    version=0.2.1
     base="https://github.com/4firas/aimmac/releases/download/v$version"
     archive=Aimmy-macOS-arm64.zip
     [[ $(uname -s) == Darwin && $(sysctl -n hw.optional.arm64 2>/dev/null) == 1 ]] ||
@@ -97,20 +115,31 @@ install_aimmy() {
         old=$(read_key "$target" CFBundleShortVersionString)
         if [[ "$old" == "$version" ]] && diff -qr "$target" "$new" >/dev/null; then
             printf 'Aimmy %s is already installed in %s.\n' "$version" "$apps"
+            show_location
             return
         fi
-        [[ "$old" == 0.1.0 || "$old" == "$version" ]] ||
+        [[ "$old" == 0.1.0 || "$old" == 0.2.0 || "$old" == "$version" ]] ||
             fail "An unrecognised or newer Aimmy is already installed. Move it aside first."
         # lsof can return nonzero when only one of the two files is open.
         if [[ -n $(/usr/sbin/lsof -t "$target/Contents/MacOS/Aimmy" "$target/Contents/MacOS/aimmy-cli" 2>/dev/null || true) ]]; then
             fail "Quit Aimmy before upgrading, then try again."
         fi
+        # A second .app with the same bundle ID is ambiguous in Finder and
+        # Privacy & Security. Verify an archival copy before touching the original.
+        recovery="$ready/Aimmy-$old.zip"
+        /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$target" "$recovery" &&
+            /usr/bin/ditto -x -k "$recovery" "$stage/restored" &&
+            diff -qr "$target" "$stage/restored/Aimmy.app" >/dev/null &&
+            check_app "$stage/restored/Aimmy.app" --strict=symlinks ||
+            fail "Could not verify the backup. The installed app was left untouched."
         backup=$(mktemp -d "$apps/Aimmy Backup.XXXXXXXX")
-        mv "$target" "$backup/Aimmy.app"
+        mv "$recovery" "$backup/"
+        mv "$target" "$ready/Previous"
     fi
     mv "$new" "$target" || fail "Could not install the new app."
-    printf 'Installed Aimmy %s. Open %s in Finder.\n' "$version" "$target"
-    if [[ -n "$backup" ]]; then printf 'Your previous app is in %s.\n' "$backup"; fi
+    printf 'Installed Aimmy %s.\n' "$version"
+    if [[ -n "$backup" ]]; then printf 'Your previous app is in %s/Aimmy-%s.zip.\n' "$backup" "$old"; fi
+    show_location
 }
 
 install_aimmy

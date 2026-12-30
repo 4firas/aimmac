@@ -58,15 +58,18 @@ enum Access: String, CaseIterable {
         case .pointer: PlatformPermissions.accessibility
         }
     }
-    func request() {
-        let pane: String
+    var privacyPane: String {
         switch self {
-        case .screen: PlatformPermissions.requestScreen(); pane = "ScreenCapture"
-        case .keys: PlatformPermissions.requestInputMonitoring(); pane = "ListenEvent"
-        case .pointer: PlatformPermissions.requestAccessibility(); pane = "Accessibility"
+        case .screen: "ScreenCapture"
+        case .keys: "ListenEvent"
+        case .pointer: "Accessibility"
         }
-        if !allowed, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_\(pane)") {
-            NSWorkspace.shared.open(url)
+    }
+    func request() {
+        switch self {
+        case .screen: PlatformPermissions.requestScreen()
+        case .keys: PlatformPermissions.requestInputMonitoring()
+        case .pointer: PlatformPermissions.requestAccessibility()
         }
     }
 }
@@ -78,6 +81,7 @@ final class Session {
         didSet {
             guard prefs != oldValue else { return }
             if let data = try? JSONEncoder().encode(prefs) { defaults?.set(data, forKey: "preferences1") }
+            if oldValue.displayID != prefs.displayID { screenTestResult = nil }
             if oldValue.topmost != prefs.topmost { applyWindowLevel() }
             if oldValue.aim.autoTrigger && !prefs.aim.autoTrigger { monitor.release() }
             if oldValue.model != prefs.model || oldValue.config != prefs.config ||
@@ -101,7 +105,19 @@ final class Session {
     var message: String?
     var pendingConfig: ConfigChoice?
     var reviewPair = false
-    var approvedPair: [String]?
+    var approvedPair: [String]? {
+        didSet { defaults?.set(approvedPair, forKey: "confirmedModelPair") }
+    }
+    var requestedAccess = Set<Access>()
+    var accessProblem: String?
+    var checkingDisplay = false
+    @ObservationIgnored var screenProbe: ScreenCapture?
+    @ObservationIgnored var probeTimeout: Task<Void, Never>?
+    var screenTestResult: String?
+    var receivedFrame = false
+    var lateFrame = false
+    var frameDelayed = false
+    @ObservationIgnored private var firstFrameCheck: Task<Void, Never>?
     var waiting = false
     var loadingName: String?
     let recommendsAir: Bool
@@ -122,13 +138,16 @@ final class Session {
     var locked = false
     var hotkeys = false
     var dynamic = false
-    var busy: Bool { loading || working || starting }
+    var busy: Bool { loading || working || starting || checkingDisplay }
     var needsOutput: Bool { prefs.aim.aimAssist || (prefs.aim.autoTrigger && !prefs.aim.constantTracking) }
-    var missing: [Access] {
+    var neededAccess: [Access] {
         var needed: [Access] = [.screen]
         if needsOutput || prefs.aim.dynamicFOV { needed.append(.keys) }
         if needsOutput { needed.append(.pointer) }
-        return needed.filter { !allowed.contains($0) }
+        return needed
+    }
+    var missing: [Access] {
+        neededAccess.filter { !allowed.contains($0) }
     }
     var modelURL: URL? { models.first { $0.lastPathComponent == prefs.model } }
     var info: ModelInfo? { detector?.info }
@@ -157,6 +176,7 @@ final class Session {
         self.recommendsAir = recommendsAir
         self.library = library
         self.defaults = defaults
+        self.approvedPair = defaults?.stringArray(forKey: "confirmedModelPair")
         let existing = defaults?.data(forKey: "preferences1").flatMap {
             try? JSONDecoder().decode(Preferences.self, from: $0)
         }
@@ -194,8 +214,18 @@ final class Session {
             }
             prefs.displayID = displays.first?.id ?? 0
         }
-        allowed = Set(Access.allCases.filter(\.allowed))
-        if live && (!missing.isEmpty || (hotkeys && !allowed.contains(.keys))) { stop() }
+        updateAccess(Set(Access.allCases.filter(\.allowed)))
+    }
+
+    func updateAccess(_ grants: Set<Access>) {
+        guard allowed != grants else { return }
+        allowed = grants
+        if !grants.contains(.screen) { screenTestResult = nil }
+        if live && (!missing.isEmpty || (hotkeys && !allowed.contains(.keys))) {
+            stop()
+            accessProblem = "Access changed. Check the permissions below before restarting."
+            page = .settings
+        }
     }
     func notify(_ text: String) {
         noticeTask?.cancel()
@@ -300,7 +330,7 @@ final class Session {
         }
         guard missing.isEmpty else {
             page = .settings
-            notify("Allow \(missing.map(\.rawValue).joined(separator: " and ")) to start this session.")
+            accessProblem = nil
             return
         }
         guard detector.info.width == detector.info.height else {
@@ -330,8 +360,18 @@ final class Session {
                                   onSwitch: { [weak self] in self?.nextModel() })
                 monitor.onHoldChange = { [weak self] in self?.refreshGate() }
                 hotkeys = true
-            } catch { stop(); message = error.localizedDescription; return }
+            } catch {
+                if neededAccess.contains(.keys) {
+                    stop()
+                    accessProblem = "Aimmy couldn’t start listening for keys. Check Input Monitoring for this copy, then quit and reopen Aimmy."
+                    page = .settings
+                    return
+                }
+                monitor.stop()
+                notify("Global shortcuts unavailable. Use Stop in Aimmy or the menu bar.")
+            }
         }
+        accessProblem = nil
         clearImage()
         saved = 0
         live = true
@@ -359,20 +399,37 @@ final class Session {
                     }
                 }, onError: { [weak self] error in
                     guard let self, self.liveID == id else { return }
-                    self.stop()
-                    self.message = error.localizedDescription
+                    self.handleCaptureFailure(error)
                 })
-                if liveID == id { starting = false }
+                if liveID == id { starting = false; checkFirstFrame() }
                 else { await capture.stop() }
             } catch {
                 guard liveID == id else { return }
-                stop()
-                message = error.localizedDescription
+                handleCaptureFailure(error)
             }
         }
     }
 
-    func stop() { endCapture(keepKeys: false) }
+    func stop() { cancelProbe(); endCapture(keepKeys: false) }
+
+    private func handleCaptureFailure(_ error: Error) {
+        stop()
+        refreshAccess()
+        accessProblem = "Couldn’t start or continue capture. \(error.localizedDescription)"
+        page = .settings
+    }
+
+    private func checkFirstFrame() {
+        firstFrameCheck?.cancel()
+        frameDelayed = false
+        lateFrame = false
+        guard live, !starting, !waiting, !receivedFrame else { return }
+        firstFrameCheck = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard let self, live, !waiting, !receivedFrame else { return }
+            frameDelayed = true
+        }
+    }
 
     private func endCapture(keepKeys: Bool) {
         resume = false
@@ -381,6 +438,10 @@ final class Session {
         else { monitor.stop(); hotkeys = false }
         monitor.onHoldChange = nil
         waiting = false
+        firstFrameCheck?.cancel()
+        frameDelayed = false
+        lateFrame = false
+        receivedFrame = false
         processor?.cancel()
         processor = nil
         if let capture { Task { await capture.stop() } }
@@ -414,6 +475,8 @@ final class Session {
         let idle = prefs.waitsForHold && !monitor.aimHeld && !monitor.secondaryHeld
         if processor.gate.setIdle(idle) {
             waiting = idle
+            receivedFrame = false
+            checkFirstFrame()
             engine.reset()
             monitor.release()
             samples = 0
@@ -446,10 +509,18 @@ final class Session {
             !monitor.permits(frameTime: source.time, constant: s.constantTracking) {
             monitor.release()
             engine.reset()
+            lateFrame = true
             overlay.hide()
             boxes = []
             locked = false
             return
+        }
+        if lateFrame { lateFrame = false }
+        let first = !receivedFrame
+        if first {
+            receivedFrame = true
+            firstFrameCheck?.cancel()
+            frameDelayed = false
         }
         let result = engine.process(observation.detections, settings: s, time: source.time, held: held,
                                     dynamicHeld: monitor.dynamicHeld, cursor: source.cursor,
@@ -483,7 +554,8 @@ final class Session {
             totalMS = 0
             timerStart = now
         }
-        if observation.preview != nil || !prefs.preview && samples == 0 {
+        if first { ms = observation.inferenceMS }
+        if first || observation.preview != nil || !prefs.preview && samples == 0 {
             preview = prefs.preview ? observation.preview : nil
             boxes = result.target.map { [$0] } ?? []
             locked = result.locked
@@ -691,6 +763,7 @@ extension Session {
         guard !live, !busy else { return }
         clearImage()
         detector = nil
+        approvedPair = nil
         var next = Preferences()
         if recommendsAir { next.enableAir() }
         prefs = next

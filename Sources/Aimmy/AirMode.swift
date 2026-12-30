@@ -12,6 +12,7 @@ struct SavedTuning: Codable, Equatable {
     let config: String
     let model: String
     let backend: Backend
+    var confirmedPair: [String]?
 }
 
 extension Preferences {
@@ -37,6 +38,8 @@ extension Preferences {
         guard !airMode else { return }
         beforeAir = SavedTuning(aim: aim, glow: glow, preview: preview, config: config, model: model, backend: backend)
         aim.applyAirPreset()
+        aim.suggestedModel = ""
+        config = ""
         aim.enableModelSwitch = false
         preview = false
         glow = false
@@ -74,8 +77,17 @@ extension Session {
         guard !live, !busy, fetching == nil, enabled != prefs.airMode else { return }
         let preferred = enabled ? Backend.coreML : prefs.beforeAir?.backend ?? prefs.backend
         var next = prefs
-        if enabled { next.enableAir() } else { next.disableAir() }
+        let prior = prefs.beforeAir?.confirmedPair
+        if enabled {
+            next.enableAir()
+            next.beforeAir?.confirmedPair = approvedPair
+        } else {
+            next.disableAir()
+        }
         prefs = next
+        if !enabled, let prior, prior == [prefs.config, suggestion, prefs.model] {
+            approvedPair = prior
+        }
         if prefs.backend != preferred, let file = modelURL {
             select(file, backend: preferred)
         }
