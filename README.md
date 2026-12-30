@@ -1,16 +1,55 @@
 # Aimmy for macOS
 
-An independent Apple silicon port of [Aimmy](https://github.com/Babyhamsta/Aimmy/tree/e79b0d0846e6a8f0346871a4e629574997ca7f86), built with SwiftUI, AppKit, ScreenCaptureKit, Quartz and ONNX Runtime. Requires an arm64 Mac running macOS 14 or later. The app includes a command-line runner and an unmodified AIOv10 model. Inference runs locally without Python, Windows, .NET or model conversion.
+**[Download Aimmy 0.2.0 for Apple silicon](https://github.com/4firas/aimmac/releases/download/v0.2.0/Aimmy-macOS-arm64.zip)** · [Release notes](https://github.com/4firas/aimmac/releases/tag/v0.2.0) · [SHA-256](https://github.com/4firas/aimmac/releases/download/v0.2.0/Aimmy-macOS-arm64.zip.sha256)
 
-![Monitor with the bundled model and live controls](Docs/Monitor.png)
+An independent Mac port of [Aimmy](https://github.com/Babyhamsta/Aimmy/tree/e79b0d0846e6a8f0346871a4e629574997ca7f86). Works on Apple silicon Macs running macOS 14 or later. The app includes the AIOv10 model and runs it locally. No coding, Xcode or model conversion needed.
 
-## First run
+## Install
 
-1. Open **Aimmy** from your Applications folder. For an archive install, unzip the app and move it there first. Keep the app in a stable location when granting access. This local build is ad-hoc signed and has no Developer ID notarization.
-2. On **Monitor**, wait for **Ready**. Use **Test image** or drop a photo into the window. The preview shows the model's labels and confidence, including classes named by community model authors. Still images run without screen or input access.
-3. **Models → Catalog** lists 95 pinned models. Click **Install**, then **Installed → Load**. You can also import your own self-contained ONNX file. Use **Refresh** to query the current upstream GitHub tree for this session. The app checks downloads against that revision's Git blob hashes. Only use models from sources you trust.
-4. **Configs** imports and exports Aimmy JSON settings with the `.cfg` extension. There are 17 community configs in the pinned catalog. Suggested models are advisory. Applying a config leaves the input and recording switches unchanged. The app keeps your native preferences separately.
-5. For live use, choose a display, then open **Settings** and request only the access you need. Quit and reopen if macOS asks. Start with the output switches off and enable **Show detected player** to test the overlay. Use automation only where allowed.
+1. Quit any old copy of Aimmy with **Command-Q**. Download the ZIP above and double-click it in Finder.
+2. Move **Aimmy.app** into Applications. If updating, replace the copy you use. Your models and configs live separately.
+3. Open Aimmy. The app is ad-hoc signed and hasn't been notarized by Apple. If macOS says it can’t verify the developer, see [Apple’s instructions](https://support.apple.com/en-us/102445). Only approve software you trust. If the file is flagged as damaged or malicious, stop.
+
+<details>
+<summary>Optional one-line install or update in Terminal</summary>
+
+The [installer](scripts/install.sh) downloads the prebuilt app, compares its checksum with the release asset, checks the bundle signature and installs it in your home Applications folder. It backs up a replaced copy in that folder. It does not ask for an administrator password or open the app.
+
+```sh
+installer=$(/usr/bin/curl -qfsSL --proto '=https' https://raw.githubusercontent.com/4firas/aimmac/v0.2.0/scripts/install.sh) && /bin/bash -c "$installer"
+```
+
+After installation, open Finder, press **Shift-Command-G**, enter `~/Applications` and open **Aimmy**. If you previously installed a separate copy in the system Applications folder, make sure you launch the new one.
+
+</details>
+
+## Quick start on an M1 Air
+
+1. On **Monitor**, choose **Core ML** and turn on **Air mode**. Fresh installs on a base M1 start with Air mode on. Existing settings are kept on upgrade.
+2. Check **Active model**. To change it, go to **Models → Catalog → Install & use**. Wait for **Loaded**, then check the filename in Monitor. To test a screenshot without screen access, click **Test image**.
+3. Leave **Live preview** off. For detection alone, enable **Show detected player**. For hold-to-assist, enable **Aim assist** instead. Keep **Auto trigger** off while tuning.
+4. Go to **Settings** and request the access you need below. Reopen Aimmy if macOS asks. If you restart, turn **Aim assist** back on. Then select your display and click **Start live**.
+5. Switch to the app you’re using. With assist on, hold **Right mouse** or **Left Option** to run detection. Release both to pause it. **Stop** ends capture. Only use automation where allowed.
+
+![Air mode on Monitor, with Core ML selected and the preview off](Docs/Monitor.png)
+
+### If it still feels slow
+
+**Live preview** draws a copy of the screen inside Aimmy. Live detection needs screen capture, even with the preview off. In Air mode with hold-based assist, preview off, and no recording or constant tracking, the model and player boxes pause between holds. The capture stream stays open. Detection-only use runs continuously.
+
+Air mode starts at 30 fps, filters out lower-confidence boxes, narrows the aim area and turns off random jitter, prediction, automatic clicks, capture saving and the model-switch shortcut. Turning it off restores your earlier tuning. Applying a config can change tuning values, including jitter. In Air mode the frame limit stays at or below 30.
+
+If your other app still stutters, stop capture and try **Performance → Live FPS limit → 20**. Run **Performance → Run benchmark** for a suggested limit on your Mac. Fixed-size models set their own input size. If movement jumps, check the model first, then check **Movement → Jitter** is zero.
+
+![A simulated live session paused between holds](Docs/Waiting.png)
+
+## Models and configs
+
+The built-in catalog lists 95 models and 17 configs. **Refresh** fetches the current GitHub catalog for the session. Installed files are checked against their selected Git revision. Only load models you trust.
+
+**Configs → Install & apply** imports a community config. If it suggests a different model, you can load the suggested one or deliberately keep the current one. If the suggested file is no longer available, choose an installed model and reapply the config. A failed load keeps the last working model. You can also drop an ONNX file or Aimmy `.cfg` into the window.
+
+## Live access and controls
 
 | macOS access | Used for |
 | --- | --- |
@@ -24,7 +63,7 @@ An independent Apple silicon port of [Aimmy](https://github.com/Babyhamsta/Aimmy
 | --- | --- |
 | Right mouse or left Option | Hold to engage enabled aim assist or auto trigger |
 | Left mouse | Hold for the dynamic field of view when enabled |
-| Backslash | Cycle installed models while live with global input access |
+| Backslash | Cycle installed models when model switching is enabled |
 | Delete | Stop live capture and release synthetic input |
 
 Aim assist, auto trigger, constant tracking and frame saving start off on every launch. Pointer actions require another foreground app and a pointer on the chosen display. Constant tracking allows assist without a hold key. Auto trigger requires a hold and cannot run with constant tracking. Turn on **Require the cursor inside the target** for a second cursor check immediately before a click. A stale frame, missing permissions or an unavailable display can prevent output. A game that ignores Quartz events or uses exclusive raw input may not respond.
@@ -35,6 +74,7 @@ The CLI uses the CPU by default. The app initially selects Core ML, with startup
 
 ```sh
 runner="$HOME/Applications/Aimmy.app/Contents/MacOS/aimmy-cli"
+[ -x "$runner" ] || runner="/Applications/Aimmy.app/Contents/MacOS/aimmy-cli"
 "$runner" inspect
 "$runner" detect photo.jpg --backend coreml --confidence 0.45 --out detections.png
 "$runner" detect frame.png --model /path/to/model.onnx --class 0 --iou 0.55
@@ -49,7 +89,7 @@ The runtime handles FP16 and FP32 RGB tensors, one NCHW image input, and a singl
 
 - **Targeting** controls confidence, class, sticky aim, suppression, center or cursor capture, and the dynamic field of view. The third-person mask blacks out the lower-left quarter before live inference.
 - **Movement** includes four movement paths, smoothing, jitter, offsets and three prediction methods. **Overlay** adjusts the ring, box, confidence and tracer.
-- **Performance** benchmarks synthetic frames at supported input sizes and offers a cap at 90% of measured inference throughput, up to 240 fps. The monitor measures delivered live frames separately. Preview refresh is limited to 12 fps.
+- **Performance** benchmarks synthetic frames at supported input sizes and uses the slower frames to suggest a limit in Air mode. Standard mode offers 90% of throughput, up to 240 fps. The monitor measures delivered live frames separately. Preview refresh is limited to 12 fps.
 - **Settings → Training data** can save a JPEG of the captured area up to twice per second and optionally a matching YOLO label file. Frames may contain private content. Constant tracking requires labels when saving. These files persist until you remove them.
 - Local files live under `~/Library/Application Support/AimmyMac/` in `models`, `configs`, `images` and `labels`. The bundled AIOv10 stays in the app. Network access is used for explicit catalog refreshes and downloads.
 
@@ -74,4 +114,4 @@ AIMMY_NETWORK_TEST=1 AIMMY_TEST_IMAGE=/path/to/bus.jpg \
 
 [Verification and boundaries](Docs/Verification.md) · [C# parity check](Tests/Parity/README.md) · [Upstream licence](LICENSE) · [Model and runtime notices](Resources/NOTICES.txt)
 
-This is a local, noncommercial port. The Windows mouse drivers, capture-hiding feature, DirectML/DirectX code and Windows self-updater are omitted. The native app uses public macOS APIs. No game-specific compatibility is implied.
+This is a noncommercial port. The Windows mouse drivers, capture-hiding feature, DirectML/DirectX code and Windows self-updater are omitted. The native app uses public macOS APIs. No game-specific compatibility is implied.

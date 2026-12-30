@@ -22,6 +22,7 @@ public final class ScreenCapture {
     /// Delivers complete samples on a serial background queue. Avoid enqueueing unbounded
     /// work in onFrame. Each unprocessed centered frame keeps a stream surface alive.
     public func start(displayID: UInt32, size: Int, fps: Int, followCursor: Bool,
+                      gate: FrameGate = FrameGate(),
                       onFrame: @escaping (CaptureFrame) -> Void,
                       onError: @escaping (Error) -> Void) async throws {
         generation &+= 1
@@ -58,7 +59,7 @@ public final class ScreenCapture {
                 await self.detach()
             }
         }
-        let sink = ScreenSink(crop: crop, onFrame: onFrame, onError: fail)
+        let sink = ScreenSink(crop: crop, gate: gate, onFrame: onFrame, onError: fail)
         let stream = SCStream(filter: filter, configuration: config, delegate: sink)
         let queue = DispatchQueue(label: "Aimmy.screen", qos: .userInteractive, autoreleaseFrequency: .workItem)
         try stream.addStreamOutput(sink, type: .screen, sampleHandlerQueue: queue)
@@ -112,16 +113,19 @@ public final class ScreenCapture {
 
 final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate {
     let crop: FrameCrop
+    let gate: FrameGate
     let onFrame: (CaptureFrame) -> Void
     let onError: (Error) -> Void
     private let lock = NSLock()
     private var active = true
     private let processing = DispatchQueue(label: "Aimmy.inference", qos: .userInitiated)
     private var draining = false
-    private var pending: (CVPixelBuffer, CGPoint, Double)?
+    private var pending: (CVPixelBuffer, CGPoint, Double, UInt)?
 
-    init(crop: FrameCrop, onFrame: @escaping (CaptureFrame) -> Void, onError: @escaping (Error) -> Void) {
+    init(crop: FrameCrop, gate: FrameGate = FrameGate(), onFrame: @escaping (CaptureFrame) -> Void,
+         onError: @escaping (Error) -> Void) {
         self.crop = crop
+        self.gate = gate
         self.onFrame = onFrame
         self.onError = onError
     }
@@ -147,18 +151,19 @@ final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate {
             onError(PlatformError.frameUnavailable)
             return
         }
-        guard status == .complete, let source = sampleBuffer.imageBuffer else { return }
-        let pointer = CGEvent(source: nil)?.location ?? CGPoint(x: -1e6, y: -1e6)
         let time = sampleBuffer.presentationTimeStamp.seconds
-        enqueue(source, cursor: pointer, time: time.isFinite ? time : ProcessInfo.processInfo.systemUptime)
+        guard status == .complete, time.isFinite, !gate.isIdle, let source = sampleBuffer.imageBuffer else { return }
+        let pointer = CGEvent(source: nil)?.location ?? CGPoint(x: -1e6, y: -1e6)
+        enqueue(source, cursor: pointer, time: time)
     }
 
     // Never block ScreenCaptureKit on model inference. One surface can be in use,
     // and exactly one newer pending sample can replace an older one.
     func enqueue(_ source: CVPixelBuffer, cursor: CGPoint, time: Double) {
+        guard let ticket = gate.ticket(for: time) else { return }
         let schedule = lock.withLock {
             guard active else { return false }
-            pending = (source, cursor, time)
+            pending = (source, cursor, time, ticket)
             guard !draining else { return false }
             draining = true
             return true
@@ -166,7 +171,7 @@ final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate {
         if schedule { processing.async { [weak self] in self?.drain() } }
     }
 
-    private func takeNext() -> (CVPixelBuffer, CGPoint, Double)? {
+    private func takeNext() -> (CVPixelBuffer, CGPoint, Double, UInt)? {
         lock.withLock {
             if pending == nil { draining = false }
             defer { pending = nil }
@@ -175,11 +180,12 @@ final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func drain() {
-        while let (source, cursor, time) = takeNext() {
+        while let (source, cursor, time, ticket) = takeNext() {
+            guard gate.ticket(for: time) == ticket else { continue }
             autoreleasepool {
                 do {
                     let frame = try crop.makeFrame(source: source, cursor: cursor, time: time)
-                    if lock.withLock({ active }) { onFrame(frame) }
+                    if lock.withLock({ active }), gate.ticket(for: time) == ticket { onFrame(frame) }
                 } catch {
                     cancel()
                     onError(error)

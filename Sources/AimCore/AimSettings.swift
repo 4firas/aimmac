@@ -87,6 +87,40 @@ public struct AimSettings: Codable, Equatable, Sendable {
     public var detectedColor = "#00FFFF"
     public var themeColor = "#722ED1"
 
+    /// Opt-in, low-load starting point. Keep the current model, target class,
+    /// overlays, third-person mask and the user's explicit hold-to-assist choice.
+    public mutating func applyAirPreset() {
+        fpsLimit = 30
+        detectionArea = .center
+        fovSize = min(200, Double(imageSize))
+        dynamicFOV = false
+        minimumConfidence = 55
+        nmsThreshold = 0.55
+        stickyAim = true
+        stickyThreshold = 30
+        stickyGrace = 120
+        lockStrictness = 1.6
+        rescueRatio = 0.85
+
+        alignment = .center
+        percentX = false
+        percentY = false
+        xOffset = 0
+        yOffset = 0
+        movementPath = .bezier
+        sensitivity = 0.88
+        jitter = 0
+        emaEnabled = true
+        smoothing = 0.35
+        predictions = false
+
+        constantTracking = false
+        autoTrigger = false
+        sprayMode = false
+        collectData = false
+        autoLabel = false
+    }
+
     /// Minimum inference threshold. The selector enforces the full threshold for new locks.
     public var decodeFloor: Double { minimumConfidence / 100 * (stickyAim ? rescueRatio : 1) }
 

@@ -32,7 +32,7 @@ struct LibraryView: View {
                 if session.fetching != nil { ProgressView().controlSize(.small) }
                 if online {
                     Button { session.syncCatalog() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                        .disabled(session.fetching != nil)
+                        .disabled(session.fetching != nil || session.live || session.busy)
                 } else {
                     Button {
                         NSWorkspace.shared.open(isModel ? session.library.models : session.library.configs)
@@ -51,12 +51,14 @@ struct LibraryView: View {
                     Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
                 }
             }.padding(11).background(.black.opacity(0.23), in: RoundedRectangle(cornerRadius: 9))
-            if !isModel, !session.prefs.aim.suggestedModel.isEmpty {
+            if !isModel, !session.suggestion.isEmpty {
                 HStack {
-                    Hint("Suggested model · \(session.prefs.aim.suggestedModel)")
+                    Hint("Suggested model · \(session.suggestion)")
                     Spacer()
-                    if let file = session.models.first(where: { $0.lastPathComponent == session.prefs.aim.suggestedModel }) {
-                        Button("Load model") { session.select(file) }.disabled(session.busy)
+                    if session.modelMismatch {
+                        Button("Check model") { session.reviewPair = true }.disabled(session.busy || session.live)
+                    } else if let file = session.suggestedFile, session.detector != nil, file == session.modelURL {
+                        Label("Matched", systemImage: "checkmark.circle").foregroundStyle(session.highlight)
                     }
                 }
             }
@@ -75,12 +77,18 @@ struct LibraryView: View {
                         if online {
                             ForEach(remote) { item in
                                 row(item.name, note: "Aimmy community", selected: false) {
-                                    if local.contains(where: { $0.lastPathComponent == item.name }) {
-                                        Label("Installed", systemImage: "checkmark").foregroundStyle(.secondary)
+                                    if let file = local.first(where: { $0.lastPathComponent == item.name }) {
+                                        if isModel && item.name == current && session.detector != nil {
+                                            Label("Loaded", systemImage: "checkmark.circle.fill").foregroundStyle(session.highlight)
+                                        } else {
+                                            Button(isModel ? "Load" : "Apply") { session.activate(file) }
+                                                .disabled(session.busy || session.fetching != nil)
+                                        }
                                     } else {
                                         Button { session.download(item) } label: {
-                                            Label(session.fetching == item.path ? "Installing…" : "Install", systemImage: "arrow.down.circle")
-                                        }.disabled(session.fetching != nil)
+                                            Label(session.fetching == item.path ? "Installing…" :
+                                                  (isModel ? "Install & use" : "Install & apply"), systemImage: "arrow.down.circle")
+                                        }.disabled(session.busy || session.live || session.fetching != nil)
                                     }
                                 }
                             }
@@ -93,7 +101,7 @@ struct LibraryView: View {
                                             .foregroundStyle(session.highlight)
                                     }
                                     if current != file.lastPathComponent || !isModel || session.detector == nil {
-                                        Button(isModel ? "Load" : "Apply") { session.activate(file) }.disabled(session.busy)
+                                        Button(isModel ? "Load" : "Apply") { session.activate(file) }.disabled(session.busy || session.fetching != nil)
                                     }
                                     if file != session.library.bundled {
                                         Menu {
@@ -108,7 +116,7 @@ struct LibraryView: View {
                     }
                 }.background(Color.panel, in: RoundedRectangle(cornerRadius: 14)).clipShape(RoundedRectangle(cornerRadius: 14))
             }
-            Hint(online ? "Babyhamsta/Aimmy · \(String(session.catalog?.sha.prefix(8) ?? "")) · Files are checked against the selected Git revision." :
+            Hint(online && session.live ? "Stop live capture before installing a new file." : online ? "Babyhamsta/Aimmy · \(String(session.catalog?.sha.prefix(8) ?? "")) · Files are checked against the selected Git revision." :
                     isModel ? "Drop an ONNX file here to copy it to the library. Only load models you trust." :
                     "Configs share your tuning values. Input and recording switches stay under your control.")
         }.padding(24)

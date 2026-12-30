@@ -8,16 +8,26 @@ struct MonitorView: View {
     var body: some View {
         HStack(alignment: .top, spacing: 20) {
             VStack(spacing: 16) {
+                AirControls(session: session)
                 ZStack {
-                    Preview(session: session)
+                    if session.live && !session.prefs.preview {
+                        quietPreview
+                    } else {
+                        Preview(session: session)
+                    }
                     VStack {
                         HStack {
-                            Label(session.stillURL?.lastPathComponent ?? (session.live ? "Live preview" : "Capture area"),
+                            Label(session.stillURL?.lastPathComponent ?? (session.live ? (session.prefs.preview ? "Live preview" : "Preview off") : "Capture area"),
                                   systemImage: session.stillURL == nil ? "viewfinder" : "photo")
                                 .lineLimit(1).truncationMode(.middle)
                                 .font(.system(size: 12, weight: .medium))
                                 .padding(.horizontal, 11).padding(.vertical, 7).background(.black.opacity(0.65), in: Capsule())
                             Spacer()
+                            if session.stillURL == nil && !session.live {
+                                Text("\(Int(session.prefs.aim.effectiveFOV(dynamicHeld: false))) px FOV")
+                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
                             if session.stillURL != nil {
                                 Button { session.clearImage() } label: { Image(systemName: "xmark") }
                                     .buttonStyle(.bordered).buttonBorderShape(.circle).help("Close image")
@@ -30,7 +40,8 @@ struct MonitorView: View {
                             }.controlSize(.large).disabled(session.busy || session.detector == nil)
                                 .background(.black.opacity(0.6), in: Capsule())
                         } else if !session.prefs.preview {
-                            Text("Preview off").foregroundStyle(.secondary)
+                            Button("Show preview") { session.prefs.preview = true }
+                                .help("Runs detection continuously while previewing.")
                         }
                     }.padding(16)
                 }
@@ -38,7 +49,7 @@ struct MonitorView: View {
                 .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.edge))
                 .frame(minHeight: 325, maxHeight: .infinity)
                 HStack {
-                    metric("Live FPS", session.fps == 0 ? "–" : String(format: "%.0f", session.fps))
+                    metric("Model FPS", session.waiting ? "Paused" : session.fps == 0 ? "–" : String(format: "%.0f", session.fps))
                     Divider().frame(height: 34)
                     metric("Inference", session.ms == 0 ? "–" : String(format: "%.1f ms",session.ms))
                     Divider().frame(height: 34)
@@ -48,46 +59,91 @@ struct MonitorView: View {
                 }
                 .padding(.vertical, 13).background(Color.panel, in: RoundedRectangle(cornerRadius: 13))
             }
-            VStack(alignment: .leading, spacing: 16) {
-                Panel("Inference", "cpu") {
-                    Picker("Model", selection: Binding(get: { session.prefs.model }, set: { name in
-                        if let url = session.models.first(where: { $0.lastPathComponent == name }) { session.select(url) }
-                    })) {
+            VStack(alignment: .leading, spacing: 12) {
+                Panel("Active model", "cube", spacing: 11) {
+                    Menu {
                         ForEach(session.models, id: \.self) { file in
-                            Text(file.deletingPathExtension().lastPathComponent).tag(file.lastPathComponent)
+                            Button {
+                                session.select(file)
+                            } label: {
+                                if file.lastPathComponent == session.prefs.model && session.detector != nil {
+                                    Label(file.lastPathComponent, systemImage: "checkmark")
+                                } else { Text(file.lastPathComponent) }
+                            }
                         }
-                    }.disabled(session.busy).lineLimit(1).truncationMode(.middle)
-                    Picker("Compute", selection: Binding(get: { session.prefs.backend }, set: { value in
-                        if let url = session.modelURL { session.select(url, backend: value) }
-                    })) {
-                        ForEach(Backend.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }.pickerStyle(.segmented).disabled(session.busy)
+                        Divider()
+                        Button("Browse models…") { session.page = .models }
+                    } label: {
+                        Text(session.loadingName ?? (session.detector == nil ? "Choose a model" : session.prefs.model))
+                            .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
+                    }.menuStyle(.borderlessButton).tint(.white).padding(.horizontal, 10).frame(height: 30)
+                        .background(Color.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 8))
+                        .disabled(session.busy || session.fetching != nil)
+                        .help(session.loadingName ?? session.prefs.model)
+                    if session.modelMismatch {
+                        Button { session.reviewPair = true } label: {
+                            Label("Config suggests another model", systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
+                        }.buttonStyle(.plain).disabled(session.live || session.busy)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Picker("Compute", selection: Binding(get: { session.prefs.backend }, set: { value in
+                            if let url = session.modelURL { session.select(url, backend: value) }
+                        })) {
+                            Text("Core ML").tag(Backend.coreML)
+                            Text("CPU").tag(Backend.cpu)
+                        }.pickerStyle(.segmented).disabled(session.busy || session.fetching != nil)
+                        if !session.modelMismatch {
+                            Text("Try Core ML first on Apple silicon.").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     Picker("Display", selection: $session.prefs.displayID) {
                         ForEach(session.displays) { display in Text(display.name).tag(display.id) }
                     }.disabled(session.live)
                     Adjust("Min. confidence", $session.prefs.aim.minimumConfidence, 1...100, 1, "%")
                 }
-                Panel("Quick controls", "slider.horizontal.3") {
+                Panel("Quick controls", "slider.horizontal.3", spacing: 11) {
+                    Toggle("Live preview", isOn: $session.prefs.preview)
                     Toggle("Aim assist", isOn: $session.prefs.aim.aimAssist).disabled(session.live)
                     Toggle("Auto trigger", isOn: $session.prefs.aim.autoTrigger).disabled(session.live)
                     Toggle("Show field of view", isOn: $session.prefs.aim.showFOV)
                     Toggle("Show detected player", isOn: $session.prefs.aim.showDetectedPlayer)
                 }.toggleStyle(.switch).controlSize(.small)
                 if session.live {
-                    Hint(session.prefs.aim.collectData ? "Saved \(session.saved) training frames." :
+                    Hint(session.prefs.waitsForHold ? "Release both aim keys to pause detection. Stop live capture to end screen access." :
+                         session.prefs.aim.collectData ? "Saved \(session.saved) training frames." :
                          session.needsOutput ? "Input is active outside Aimmy on the selected display." : "Live detection only. Pointer control is off.")
                 } else if !session.missing.isEmpty {
                     Button { session.page = .settings } label: {
                         Label("Set up live access", systemImage: "lock.shield").foregroundStyle(session.highlight)
                     }.buttonStyle(.plain)
-                    Hint("Test images work without permissions. Live capture needs \(session.missing.map(\.rawValue).joined(separator: " and ")).")
+                    if !session.modelMismatch {
+                        Hint("Test an image first. Live capture needs \(session.missing.map(\.rawValue).joined(separator: ", ")).")
+                    }
                 } else {
-                    Hint("Drop a photo to test the model, or start live capture on the selected display.")
+                    Hint(session.prefs.waitsForHold ? "Start live, switch apps and hold \(session.holdHint)." :
+                        "Drop a photo to test the model, or start live capture on the selected display.")
                 }
                 Spacer(minLength: 0)
-            }.frame(width: 282)
+            }.frame(width: 292)
         }.padding(24)
     }
+    private var quietPreview: some View {
+        ZStack {
+            Color.black.opacity(0.24)
+            VStack(spacing: 12) {
+                Image(systemName: session.waiting ? "pause.circle" : "waveform.path.ecg")
+                    .font(.system(size: 40, weight: .light)).foregroundStyle(session.highlight)
+                Text(session.waiting ? "Waiting for an aim key" : "Detection running")
+                    .font(.title3.weight(.semibold))
+                Text(session.waiting ? "Hold \(session.holdHint) outside Aimmy. Release to pause." :
+                    "The selected display is being analysed without drawing a preview.")
+                    .foregroundStyle(.secondary).multilineTextAlignment(.center).lineSpacing(2)
+                Text(session.prefs.model).lineLimit(2).truncationMode(.middle).font(.callout).foregroundStyle(session.highlight)
+            }.padding(.horizontal, 24)
+        }
+    }
+
     private func metric(_ name: String, _ value: String) -> some View {
         VStack(spacing: 4) {
             Text(value).font(.system(size: 19, weight: .medium, design: .rounded)).monospacedDigit()
@@ -140,9 +196,6 @@ private struct Preview: View {
                 gc.stroke(mark, with: .color(.white.opacity(0.9)), lineWidth: 1.4)
                 gc.fill(Path(ellipseIn: CGRect(x: center.x - 2, y: center.y - 2, width: 4, height: 4)),
                         with: .color(highlight))
-                let label = "\(Int(s.effectiveFOV(dynamicHeld: false))) PX  ·  FOV"
-                gc.draw(Text(label).font(.system(size: 10, weight: .medium, design: .monospaced)).foregroundColor(.secondary),
-                        at: CGPoint(x: center.x, y: center.y + 45))
             } else if let image = preview {
                 let scale = min(size.width / CGFloat(image.width), size.height / CGFloat(image.height))
                 let width = CGFloat(image.width) * scale
@@ -170,5 +223,34 @@ private struct Preview: View {
                           with: .color(Color(hex: s.fovColor)), lineWidth: 1.5)
             }
         }.accessibilityLabel("Model preview, \(boxes.count) detections")
+    }
+}
+
+struct AirControls: View {
+    @Bindable var session: Session
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "leaf.fill").foregroundStyle(session.prefs.airMode ? Color.mint : session.highlight)
+                .font(.system(size: 17))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(session.recommendsAir && !session.prefs.airMode ? "Air mode · Recommended" : "Air mode")
+                    .font(.system(size: 14, weight: .semibold))
+                Text(detail).foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Toggle("Air mode", isOn: Binding(get: { session.prefs.airMode }, set: { session.setAirMode($0) }))
+                .labelsHidden().toggleStyle(.switch).disabled(session.live || session.busy || session.fetching != nil)
+        }
+        .padding(14).background(session.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(session.accent.opacity(0.35)))
+        .help("Starts with a smaller aim area, smoothing, no jitter, no preview and a 30 fps cap. Turn off to restore your previous tuning.")
+    }
+    private var detail: String {
+        if !session.prefs.airMode { return "Up to 30 fps with gentler motion and preview off." }
+        let cap = "\(session.prefs.liveFPS) fps limit"
+        if session.prefs.waitsForHold { return "\(cap) · Hold \(session.holdHint) to detect." }
+        if session.prefs.preview { return "\(cap) · Preview keeps detection running." }
+        if session.prefs.aim.collectData || session.prefs.aim.constantTracking { return "\(cap) · Continuous detection." }
+        return "\(cap) · Enable aim assist to detect only while held."
     }
 }

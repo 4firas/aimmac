@@ -1,5 +1,6 @@
 import XCTest
 import SwiftUI
+import AimCore
 import AimKit
 import AimInference
 @testable import Aimmy
@@ -11,7 +12,7 @@ final class AppTests: XCTestCase {
         app.setActivationPolicy(.prohibited)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let session = Session(library: Library(root: dir), defaults: nil)
+        let session = Session(library: Library(root: dir), defaults: nil, recommendsAir: false)
         session.prefs.backend = .cpu
         XCTAssertFalse(session.live || session.needsOutput || session.prefs.aim.collectData)
         session.launch()
@@ -91,6 +92,191 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(session.info?.backend, session.prefs.backend)
         XCTAssertEqual(session.info?.width, session.prefs.aim.imageSize)
         XCTAssertEqual(session.prefs.model, session.library.bundled.lastPathComponent)
+        session.stop()
+    }
+
+    @MainActor
+    func testAirModeDefaultsAndLegacyUpgrade() async throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let library = Library(root: dir)
+        let domain = "AimmyTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let fresh = Session(library: library, defaults: defaults, recommendsAir: true)
+        XCTAssertTrue(fresh.prefs.airMode)
+        XCTAssertEqual(fresh.prefs.liveFPS, 30)
+        XCTAssertFalse(fresh.prefs.preview || fresh.prefs.glow || fresh.needsOutput)
+        XCTAssertFalse(fresh.prefs.waitsForHold)
+        fresh.prefs.aim.aimAssist = true
+        XCTAssertTrue(fresh.prefs.waitsForHold)
+        fresh.prefs.aim.showDetectedPlayer = true
+        XCTAssertTrue(fresh.prefs.waitsForHold)
+        fresh.prefs.aim.constantTracking = true
+        XCTAssertFalse(fresh.prefs.waitsForHold)
+        fresh.prefs.aim.constantTracking = false
+        fresh.prefs.aim.collectData = true
+        XCTAssertFalse(fresh.prefs.waitsForHold)
+        fresh.prefs.aim.collectData = false
+        fresh.prefs.preview = true
+        XCTAssertFalse(fresh.prefs.waitsForHold)
+        fresh.prefs.aim.fpsLimit = 144
+        XCTAssertEqual(fresh.prefs.liveFPS, 30)
+        fresh.prefs.aim.fpsLimit = 18
+        XCTAssertEqual(fresh.prefs.liveFPS, 18)
+        let restored = Session(library: library, defaults: defaults, recommendsAir: false)
+        XCTAssertTrue(restored.prefs.airMode)
+        XCTAssertFalse(restored.needsOutput)
+        var legacy = Preferences()
+        legacy.aim.jitter = 9
+        legacy.aim.fpsLimit = 90
+        legacy.aim.autoTrigger = true
+        let bytes = try JSONEncoder().encode(legacy)
+        XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("beforeAir"))
+        defaults.set(bytes, forKey: "preferences1")
+        let upgraded = Session(library: library, defaults: defaults, recommendsAir: true)
+        XCTAssertFalse(upgraded.prefs.airMode)
+        XCTAssertEqual(upgraded.prefs.aim.jitter, 9)
+        XCTAssertFalse(upgraded.needsOutput)
+        upgraded.prefs.aim.collectData = true
+        upgraded.prefs.aim.autoTrigger = true
+        upgraded.setAirMode(true)
+        XCTAssertEqual(upgraded.prefs.aim.jitter, 0)
+        XCTAssertFalse(upgraded.needsOutput || upgraded.prefs.aim.collectData)
+        upgraded.setAirMode(false)
+        XCTAssertEqual(upgraded.prefs.liveFPS, 90)
+        XCTAssertTrue(upgraded.prefs.preview)
+        XCTAssertEqual(upgraded.prefs.aim.jitter, 9)
+        XCTAssertFalse(upgraded.needsOutput || upgraded.prefs.aim.collectData)
+    }
+
+    @MainActor
+    func testInstallAndUseAndMismatchRequiresChoice() async throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let library = Library(root: dir)
+        let domain = "AimmyTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let session = Session(library: library, defaults: defaults, recommendsAir: true)
+        session.launch()
+        try await settle(session)
+        XCTAssertEqual(session.info?.backend, .coreML)
+        let other = try library.install(Data(contentsOf: library.bundled), name: "Other test model.onnx")
+        let previous = session.detector
+        session.useDownload(other)
+        XCTAssertEqual(session.loadingName, other.lastPathComponent)
+        XCTAssertEqual(session.prefs.model, library.bundled.lastPathComponent)
+        try await settle(session)
+        XCTAssertFalse(session.detector === previous)
+        XCTAssertEqual(session.prefs.model, other.lastPathComponent)
+        XCTAssertEqual(session.info?.backend, session.prefs.backend)
+        XCTAssertEqual(session.modelURL?.resolvingSymlinksInPath(), other.resolvingSymlinksInPath())
+        let currentDetector = session.detector
+        let broken = try library.install(Data("invalid".utf8), name: "Invalid.onnx")
+        session.useDownload(broken)
+        try await settle(session)
+        XCTAssertTrue(session.detector === currentDetector)
+        XCTAssertEqual(session.prefs.model, other.lastPathComponent)
+        XCTAssertNotNil(session.message)
+        session.message = nil
+        let config = try library.install(Data(#"{"Suggested Model":"aiov10","AI FPS Limit":100}"#.utf8), name: "Example.cfg")
+        session.useDownload(config)
+        XCTAssertTrue(session.modelMismatch && session.reviewPair)
+        XCTAssertNil(session.configs.first(where: { $0.lastPathComponent == session.prefs.config }))
+        session.reviewPair = false
+        session.start()
+        XCTAssertFalse(session.live)
+        XCTAssertTrue(session.reviewPair)
+        session.keepModel()
+        XCTAssertFalse(session.modelMismatch || session.reviewPair)
+        XCTAssertEqual(session.prefs.aim.fpsLimit, 30)
+        XCTAssertEqual(session.prefs.config, "Example.cfg")
+        let next = Session(library: library, defaults: defaults, recommendsAir: true)
+        XCTAssertEqual(next.prefs.model, other.lastPathComponent)
+        XCTAssertTrue(next.modelMismatch)
+        XCTAssertEqual(next.suggestedFile, library.bundled)
+        next.useSuggestion()
+        try await settle(next)
+        XCTAssertEqual(next.prefs.model, library.bundled.lastPathComponent)
+        XCTAssertFalse(next.modelMismatch || next.reviewPair)
+        let legacy = try library.install(Data(#"{"Suggested Model":"Arsenal [Red Outline] (1.2K) by Themida.onnx  (Found in Downloadable Model menu)","Target Class":"Player","FOV Size":910}"#.utf8), name: "Legacy.cfg")
+        next.useDownload(legacy)
+        XCTAssertEqual(next.suggestedEntry?.name, "Arsenal [Red Outline] (1.2K) by Themida.onnx")
+        let pending = try XCTUnwrap(next.pendingConfig)
+        let selected = pending.applying(to: next.prefs, size: 992, labels: ["Player"])
+        XCTAssertEqual(selected.aim.targetClass, "Player")
+        XCTAssertEqual(selected.aim.fovSize, 910)
+        XCTAssertEqual(next.prefs.config, "Example.cfg")
+        let unknown = try library.install(Data(#"{"Suggested Model":"../../missing.onnx"}"#.utf8), name: "Unknown.cfg")
+        next.useDownload(unknown)
+        XCTAssertNil(next.suggestedFile)
+        XCTAssertNil(next.suggestedEntry)
+        next.useSuggestion()
+        XCTAssertEqual(next.page, .models)
+        XCTAssertNil(next.fetching)
+        XCTAssertNil(next.pendingConfig)
+        XCTAssertFalse(next.reviewPair)
+        try FileManager.default.removeItem(at: other)
+        session.reloadFiles()
+        XCTAssertNil(session.detector)
+        XCTAssertNotNil(session.message)
+        XCTAssertFalse(session.live)
+    }
+
+    @MainActor
+    func testExplicitModelChoiceSurvivesAsyncResize() async throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let library = Library(root: dir)
+        let session = Session(library: library, defaults: nil, recommendsAir: false)
+        session.prefs.backend = .cpu
+        // The tiny dynamic RGB graph used by DetectorTests.
+        let bytes = try XCTUnwrap(Data(base64Encoded: "CAg66wEKIAoGcGl4ZWxzEgNhdmciEUdsb2JhbEF2ZXJhZ2VQb29sChMKA2F2ZxIDcmdiIgdGbGF0dGVuCicKA2JveAoDcmdiEgZzY29yZXMiBkNvbmNhdCoLCgRheGlzGAGgAQIKJQoGc2NvcmVzEgNvdXQiCVVuc3F1ZWV6ZSoLCgRheGVzQAKgAQcSBHRlc3QqHQgBCAQQAUIDYm94ShAAAABAAAAAQAAAgEAAAIBAWiIKBnBpeGVscxIYChYIARISCgIIAQoCCAMKAxIBaAoDEgF3YhkKA291dBISChAIARIMCgIIAQoCCAcKAggBQgIQC3IqCgVuYW1lcxIhezA6ICdyZWQnLCAxOiAnZ3JlZW4nLCAyOiAnYmx1ZSd9"))
+        let file = try library.install(bytes, name: "Dynamic.onnx")
+        session.useDownload(file)
+        try await settle(session)
+        XCTAssertEqual(session.info?.dynamic, true)
+        let cfg = try library.install(Data(#"{"Suggested Model":"other.onnx","Image Size":"320","Target Class":"red"}"#.utf8), name: "Resize.cfg")
+        session.useDownload(cfg)
+        XCTAssertTrue(session.reviewPair)
+        XCTAssertFalse(session.loading)
+        XCTAssertEqual(session.info?.width, 640)
+        session.keepModel()
+        try await settle(session)
+        XCTAssertEqual(session.prefs.model, file.lastPathComponent)
+        XCTAssertEqual(session.info?.width, 320)
+        XCTAssertEqual(session.prefs.aim.targetClass, "red")
+        XCTAssertFalse(session.reviewPair || session.modelMismatch)
+        XCTAssertNil(session.message)
+    }
+
+    @MainActor
+    func testAirPreviewStates() async throws {
+        guard let folder = ProcessInfo.processInfo.environment["AIMMY_RENDER_DIR"] else { return }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let destination = URL(fileURLWithPath: folder, isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        let session = Session(library: Library(root: dir), defaults: nil, recommendsAir: true)
+        session.launch()
+        try await settle(session)
+        try await render(session, to: destination.appendingPathComponent("Air.png"))
+        session.prefs.aim.aimAssist = true
+        session.prefs.aim.suggestedModel = "Example model.onnx"
+        session.allowed = []
+        try await render(session, to: destination.appendingPathComponent("Mismatch.png"),
+                         view: AnyView(Shell(session: session).frame(width: 946, height: 642)))
+        session.prefs.aim.suggestedModel = ""
+        session.live = true
+        session.waiting = true
+        session.hotkeys = true
+        try await render(session, to: destination.appendingPathComponent("Waiting.png"))
         session.stop()
     }
 

@@ -31,6 +31,9 @@ codesign --force --sign - "$lib"
 for item in Aimmy aimmy-cli; do
     binary="$contents/MacOS/$item"
     cp -X "$bin/$item" "$binary"
+    # SwiftPM leaves the local checkout path in its debugging symbols.
+    /usr/bin/codesign --remove-signature "$binary"
+    xcrun strip -S -x "$binary"
     # Remove development search paths before ad-hoc signing. Keep the bundled runtime first.
     while IFS= read -r search; do
         case "$search" in

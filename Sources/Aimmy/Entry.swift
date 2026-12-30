@@ -40,7 +40,8 @@ import AimPlatform
             }
         }
         MenuBarExtra("Aimmy", systemImage: session.live ? "scope" : "viewfinder") {
-            Text(session.prefs.model)
+            Text(session.detector == nil ? "No model loaded" : session.prefs.model)
+            Text(session.status)
             Button("Show Aimmy") { show(.monitor) }
             if session.live { Button("Stop capture") { session.stop() } }
             Button("Quit Aimmy") { session.stop(); NSApp.terminate(nil) }.keyboardShortcut("q")
